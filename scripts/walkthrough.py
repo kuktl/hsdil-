@@ -38,7 +38,7 @@ def c(code: str, s: str) -> str:
 
 bold, gray, green, yellow, cyan, magenta = (lambda s, k=k: c(k, s) for k in ("1", "90", "32", "33", "36", "35"))
 WHO = {"ADMIN": c("45;97", " ADMIN "), "MEDIATOR": c("44;97", " MEDIATOR "), "CUSTOMER": c("42;97", " CUSTOMER "),
-       "MONEY": c("43;30", " MONEY ")}
+       "MONEY": c("43;30", " MONEY "), "WEBSITE": c("46;30", " WEBSITE ")}
 step_no = 0
 
 
@@ -105,7 +105,7 @@ def main() -> None:
     print(bold(magenta("  Haldi Matrimony backend: guided walkthrough")))
     explain(f"""
     {gray('Server: ' + BASE)}
-    This plays the whole scratch-card story with three people:
+    This plays the whole app, end to end, with three people (plus a website visitor):
       {WHO['ADMIN']} Haldi staff   {WHO['MEDIATOR']} Ravi, an agent   {WHO['CUSTOMER']} Anita, a customer
     Each step: who is acting, what the app sends, what the server answers.
     Keep the server terminal visible: it logs the same steps from its side.""")
@@ -230,14 +230,97 @@ def main() -> None:
       Mediators owing money: {bold(str(o['mediatorsOwing']))} ({money('total owed', o['totalOwed'])})
       Mediators short on deposit: {bold(str(o['mediatorsShort']))}
       Withdrawals waiting: {bold(str(o['pendingWithdrawals']))}""")
+    pause()
+
+    part_two(admin, ravi, anita, anita_phone)
 
     print()
     print(gray("─" * 78))
-    print(bold(green("  Done! That's the whole scratch-card story, end to end.")))
+    print(bold(green("  Done! That's the whole app, end to end.")))
     explain(f"""
-    Everything you saw is saved in Supabase (Table Editor → coupons, wallets, wallet_transactions).
+    Everything you saw is saved in Supabase (Table Editor → coupons, wallets, customer_profiles, notifications…).
     To try a step by hand, open {cyan('http://localhost:4001/docs')}: it's the same requests, one at a time.
     """)
+
+
+def part_two(admin: str, ravi: str, anita: str, anita_phone: str) -> None:
+    """The rest of the app: website lead, matrimony profile, Admin review, online top-up,
+    notifications, reports."""
+    print()
+    print(bold(magenta("  Part 2: profiles, payments, notifications, reports")))
+
+    step("WEBSITE", "A visitor asks for a call on the landing website", "haldi-matrimony.vercel.app → Request a free call")
+    lead_phone = "96" + str(random.randint(10000000, 99999999))
+    send("POST", "/leads", {"type": "callback", "name": "Lakshmi", "phone": "+91" + lead_phone,
+                            "for": "Daughter", "time": "Evening (4–8)"})
+    result("Saved as a lead for Haldi staff to call back (the website sends +91 numbers; the server understands).")
+    pause()
+
+    step("CUSTOMER", "Anita fills in her matrimony profile", "Customer app → My profile → Edit")
+    s, d = send("GET", "/me/profile", token=anita)
+    explain(f"Her profile {bold(d['profile']['profileCode'])} starts as {bold('DRAFT')} with "
+            f"{bold(str(len(d['profile']['missingFields'])))} items still to fill.")
+    s, d = send("PATCH", "/me/profile", {
+        "surname": "Rao", "name": "Anita", "gender": "FEMALE", "dateOfBirth": "1997-08-21", "timeOfBirth": "05:40",
+        "birthplace": "Vijayawada", "heightCm": 158, "nakshatram": "Rohini", "rasi": "Vrishabha", "sign": "Taurus",
+        "complexion": "Wheatish", "fairness": "Fair", "maritalStatus": "NEVER_MARRIED", "religion": "HINDU",
+        "caste": "Kamma", "employedAt": "TCS", "qualification": "B.Tech", "annualIncome": "6-8 LPA",
+        "profession": "Software Engineer", "currentAddress": "Gachibowli, Hyderabad", "fatherName": "Srinivas Rao",
+        "fatherOccupation": "Teacher", "motherName": "Padma", "motherOccupation": "Homemaker", "siblingsCount": 0,
+        "nativePlace": "Guntur", "familyAddress": "Brodipet, Guntur", "contactPhone": anita_phone,
+        "preference1": "Educated, working in Hyderabad", "preference2": "Same community preferred"}, anita)
+    explain(f"Still missing: {bold(', '.join(d['profile']['missingFields']))}")
+    pause()
+
+    step("CUSTOMER", "Anita adds a photo, accepts the Terms and submits", "Customer app → Photos → Terms → Submit")
+    photo = b"\x89PNG\r\n\x1a\n" + os.urandom(3000)  # a stand-in for a real photo
+    r = client.post(BASE + "/me/profile/photos", headers={"Authorization": f"Bearer {anita}"},
+                    files={"file": ("anita.png", photo, "image/png")})
+    print(f"  {cyan('→ App sends:')}  POST /me/profile/photos  {gray('(a photo file)')}")
+    print(f"  {green(f'← Server answers: {r.status_code}')}")
+    send("POST", "/me/profile/accept-terms", {"version": "2026-11"}, anita)
+    s, d = send("POST", "/me/profile/submit", token=anita)
+    result(f"Status: {bold(d['profile']['status'])}. Waiting for Haldi to review it.")
+    pause()
+
+    step("ADMIN", "Admin reviews and approves Anita's profile", "Admin dashboard → Profiles → Waiting for review")
+    s, d = send("GET", f"/admin/profiles?status=SUBMITTED&q={anita_phone}", token=admin)
+    pid = d["data"][0]["id"]
+    s, d = send("POST", f"/admin/profiles/{pid}/status", {"status": "APPROVED"}, admin)
+    result(f"Profile {bold(d['profile']['profileCode'])} is {bold('APPROVED')}. Anita gets a notification.")
+    pause()
+
+    step("MEDIATOR", "Ravi tops up his wallet online (Razorpay)", "Mediator app → Wallet → Add money → UPI")
+    s, order = send("POST", "/mediator/wallet/topups", {"amount": 500}, ravi)
+    explain(f"The backend creates order {bold(order['orderId'])} for ₹500; the app would open Razorpay's screen. "
+            "Razorpay is in test mode, so we pretend the payment worked:")
+    s, d = send("POST", f"/mediator/wallet/topups/{order['paymentId']}/fake-pay", token=ravi)
+    result(f"{d['message']}. {money('Ravi’s balance', d['walletBalance'])} (covers the card he still holds).")
+    pause()
+
+    step("MEDIATOR", "Notifications: what Ravi and Anita see in their apps", "App → Bell icon")
+    s, d = send("GET", "/me/notifications", token=ravi)
+    explain(f"Ravi: {bold(str(d['unread']))} unread")
+    for n in d["data"][:4]:
+        print(f"      • {n['title']}: {gray(n['body'][:90])}")
+    s, d = send("GET", "/me/notifications", token=anita)
+    explain(f"Anita: {bold(str(d['unread']))} unread")
+    for n in d["data"][:2]:
+        print(f"      • {n['title']}: {gray(n['body'][:90])}")
+    pause()
+
+    step("ADMIN", "Admin's dashboard and reports", "Admin dashboard → Home, Reports")
+    s, d = send("GET", "/admin/reports/overview", token=admin)
+    explain(f"""People: {d['users']['customers']} customers, {d['users']['mediators']} mediators
+      Profiles: {d['profiles']['APPROVED']} approved, {d['profiles']['SUBMITTED']} waiting for review
+      Cards: {d['cards']['claimed']} claimed, {d['cards']['assigned']} with mediators
+      Revenue from claims: ₹{d['money']['revenueFromClaims']}   Online top-ups: ₹{d['money']['onlineTopupsAmount']}
+      Website leads: {d['leads']['NEW']} new
+      {gray('(these totals include earlier test runs)')}""")
+    r = client.get(BASE + "/admin/exports/profiles", headers={"Authorization": f"Bearer {admin}"})
+    print(f"  {cyan('→ App sends:')}  GET /admin/exports/profiles")
+    print(f"  {green(f'← Server answers: {r.status_code}')}")
+    result(f"A CSV file for Excel with {len(r.text.strip().splitlines()) - 1} profiles.")
 
 
 if __name__ == "__main__":

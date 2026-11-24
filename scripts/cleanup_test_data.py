@@ -3,7 +3,7 @@
 Deletes: customers and mediators, their profiles and photos, scratch cards and batches, wallets
 and their statements (the company wallet goes back to ₹0), payments, withdrawals, website leads,
 notifications, login sessions and codes.
-Keeps:   Admin accounts, every table, and the team's own tables (profiles, profile_contacts,
+Keeps:   real Admin accounts (not the tests' "Test Admin" ones), every table, and the team's own tables (profiles, profile_contacts,
          whatsapp_inbox), which this script never touches.
 
     .venv\\Scripts\\python -m scripts.cleanup_test_data           shows what WOULD be deleted (safe)
@@ -40,6 +40,7 @@ STEPS = [
     ("matrimony profiles", "DELETE FROM customer_profiles"),
     ("mediator wallets", "DELETE FROM wallets WHERE kind = 'MEDIATOR'"),
     ("customers and mediators", "DELETE FROM users WHERE role <> 'ADMIN'"),
+    ("throwaway 'Test Admin' accounts (made by the tests)", "DELETE FROM users WHERE role = 'ADMIN' AND name = 'Test Admin'"),
     ("website leads", "DELETE FROM leads"),
 ]
 COUNT = {sql: "SELECT count(*) FROM " + sql.split("FROM ", 1)[1] for _, sql in STEPS}

@@ -465,6 +465,14 @@ def main() -> int:
     r = call("POST", "/api/v1/auth/refresh", {"refreshToken": new_refresh})
     check("the new session from the change keeps working", r.status == 200, r)
 
+    # Retire the throwaway Admin: blocked admins get no notifications, and the cleanup
+    # script removes "Test Admin" accounts before launch.
+    from sqlalchemy import update
+    from app.models import User
+    with SessionLocal() as db:
+        db.execute(update(User).where(User.phone == pw_phone).values(status="BLOCKED"))
+        db.commit()
+
     # ------------------------------------------------------------ Edge cases
     r = call("GET", "/api/v1/does-not-exist")
     check("unknown route gives 404", r.status == 404, r)

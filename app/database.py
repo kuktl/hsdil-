@@ -32,6 +32,9 @@ def _ssl_context() -> ssl.SSLContext:
 
 # The local Docker database doesn't use encryption, so we only switch it on for remote ones.
 _connect_args = {} if settings.database_is_local else {"ssl_context": _ssl_context()}
+# If the network to the database dies mid-request, give up after 20 seconds (and answer with an
+# error the app can retry) instead of hanging much longer.
+_connect_args["timeout"] = 20
 
 engine = create_engine(
     settings.DATABASE_URL,

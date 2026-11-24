@@ -12,6 +12,7 @@ Months are India time (IST).
 
 import csv
 import io
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
@@ -30,6 +31,11 @@ from app.utils import Page, pagination
 router = APIRouter(prefix="/admin", tags=["Admin: Reports"])
 admin_only = require_role("ADMIN")
 IST_SHIFT = literal_column("interval '5 hours 30 minutes'")
+
+
+def _rupees(v) -> str:
+    """Money in answers is always a string with 2 decimals ("43500.00"), like everywhere else."""
+    return f"{Decimal(v or 0):.2f}"
 
 
 def _count_if(cond):
@@ -72,9 +78,9 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
                     | {"total": sum(profiles.values())},
         "cards": {s.lower(): cards.get(s, 0) for s in ("CREATED", "ASSIGNED", "DISPATCHED", "DELIVERED", "CLAIMED")}
                  | {"total": sum(cards.values())},
-        "money": {"revenueFromClaims": claims[1], "claimsCount": claims[0], "companyWallet": m[0],
-                  "mediatorDepositsHeld": m[1], "owedByMediators": m[2], "mediatorsOwing": int(m[3]),
-                  "onlineTopupsCount": topups[0], "onlineTopupsAmount": topups[1]},
+        "money": {"revenueFromClaims": _rupees(claims[1]), "claimsCount": claims[0], "companyWallet": _rupees(m[0]),
+                  "mediatorDepositsHeld": _rupees(m[1]), "owedByMediators": _rupees(m[2]), "mediatorsOwing": int(m[3]),
+                  "onlineTopupsCount": topups[0], "onlineTopupsAmount": _rupees(topups[1])},
         "leads": {s: leads.get(s, 0) for s in ("NEW", "CONTACTED", "CLOSED")} | {"total": sum(leads.values())},
     }
 
@@ -106,8 +112,8 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
     approved = by_month(CustomerProfile.approved_at, None)
     return {"months": [{
         "month": k,
-        "claims": claims.get(k, (0, 0))[0], "revenueFromClaims": claims.get(k, (0, 0))[1] or 0,
-        "onlineTopups": topups.get(k, (0, 0))[0], "onlineTopupsAmount": topups.get(k, (0, 0))[1] or 0,
+        "claims": claims.get(k, (0, 0))[0], "revenueFromClaims": _rupees(claims.get(k, (0, 0))[1]),
+        "onlineTopups": topups.get(k, (0, 0))[0], "onlineTopupsAmount": _rupees(topups.get(k, (0, 0))[1]),
         "newCustomers": customers.get(k, (0, 0))[0], "profilesApproved": approved.get(k, (0, 0))[0],
     } for k in keys]}
 
@@ -134,7 +140,10 @@ def _mediator_rows(db: Session, limit: int | None, offset: int):
         query = query.limit(limit).offset(offset)
     keys = ["mediatorId", "name", "phone", "status", "walletBalance", "cardsInHand", "dispatched", "delivered",
             "claimed", "claimedValue", "customers"]
-    return [dict(zip(keys, r)) for r in db.execute(query).all()]
+    rows = [dict(zip(keys, r)) for r in db.execute(query).all()]
+    for r in rows:
+        r["walletBalance"], r["claimedValue"] = _rupees(r["walletBalance"]), _rupees(r["claimedValue"])
+    return rows
 
 
 @router.get("/reports/mediators", summary="Each mediator: cards, claims, value brought in, wallet (best first)")
