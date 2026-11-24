@@ -25,6 +25,13 @@ from app.modules.users.routes import admin_router as admin_users_router
 from app.modules.profiles.routes import admin_router as admin_profiles_router
 from app.modules.profiles.routes import customer_router as customer_profile_router
 from app.modules.profiles.routes import photo_router as profile_photo_router
+from app.modules.leads.routes import admin_router as admin_leads_router
+from app.modules.leads.routes import router as leads_router
+from app.modules.notifications.routes import router as notifications_router
+from app.modules.payments.routes import admin_router as admin_payments_router
+from app.modules.payments.routes import mediator_router as mediator_topups_router
+from app.modules.payments.routes import webhook_router as payments_webhook_router
+from app.modules.reports.routes import router as reports_router
 from app.modules.users.routes import router as users_router
 from app.modules.wallet.routes import admin_router as admin_wallet_router
 from app.modules.wallet.routes import mediator_router as mediator_wallet_router
@@ -53,6 +60,11 @@ TAGS = [
     {"name": "Customer: Scratch cards", "description": "Customer claims a delivered scratch card with its code"},
     {"name": "Mediator: Wallet", "description": "Mediator's wallet balance and statement"},
     {"name": "Admin: Wallets", "description": "Admin sees every mediator's wallet"},
+    {"name": "Notifications", "description": "Push registration and the in-app notification list (every role)"},
+    {"name": "Website leads", "description": "Forms on the landing website (notify me, call back, OTP)"},
+    {"name": "Admin: Website leads", "description": "Admin follows up the website leads"},
+    {"name": "Admin: Reports", "description": "Dashboard numbers and CSV (Excel) downloads"},
+    {"name": "Payments: Razorpay webhook", "description": "Called by Razorpay's servers, not by the app"},
 ]
 
 
@@ -228,5 +240,12 @@ v1.include_router(customer_profile_router)
 v1.include_router(profile_photo_router)
 v1.include_router(admin_profiles_router)
 v1.include_router(mediator_wallet_router)
+v1.include_router(mediator_topups_router)
+v1.include_router(payments_webhook_router)
+v1.include_router(admin_payments_router)
+v1.include_router(notifications_router)
+v1.include_router(leads_router)
+v1.include_router(admin_leads_router)
+v1.include_router(reports_router)
 v1.include_router(admin_wallet_router)
 app.include_router(v1)

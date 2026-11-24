@@ -13,7 +13,8 @@ from app.errors import AppError, bad_request, conflict, not_found
 from app.logger import log, mask_phone
 from app.models import Coupon, CouponBatch, User, utcnow
 from app.modules.coupons.schemas import CreateBatchIn
-from app.modules.wallet.service import claim_transfer_tx, mediator_owes
+from app.modules.notifications.service import notify
+from app.modules.wallet.service import claim_transfer_tx, mediator_owes, wallet_summary
 from app.utils import generate_coupon_code, is_duplicate_error
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -509,6 +510,11 @@ def claim_coupon(db: Session, customer_id: int, code: str) -> dict:
                 raise bad_request("This scratch card has expired")
             coupon.status, coupon.customer_id, coupon.claimed_at = "CLAIMED", customer_id, utcnow()
             claim_transfer_tx(db, coupon.mediator_id, value, coupon.id, coupon.code)
+            w = wallet_summary(db, coupon.mediator_id)
+            extra = f" {w['message']}" if w["owes"] > 0 or w["shortfall"] > 0 else ""
+            notify(db, coupon.mediator_id, "CARD_CLAIMED", f"Card {coupon.card_no} claimed",
+                   f"A customer claimed card {coupon.card_no}. ₹{value} moved from your wallet "
+                   f"(balance now ₹{w['balance']}).{extra}")
             log.success("COUPONS", f"Customer #{customer_id} claimed card {coupon.card_no} ({discount_pct}% off). "
                                    f"₹{value} moved from mediator #{coupon.mediator_id} to the company wallet")
         db.commit()

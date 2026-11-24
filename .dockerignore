@@ -1,0 +1,9 @@
+# Never put these into the server image
+.env
+.env.*
+!.env.example
+.venv/
+uploads/
+__pycache__/
+*.pyc
+.git/

@@ -52,12 +52,28 @@ class Settings(BaseSettings):
     OTP_PROVIDER: Literal["console"] = "console"
     # Folder for uploaded photos (see app/storage.py). Relative paths are inside the backend folder.
     UPLOAD_DIR: str = "uploads"
+    # Online payments (wallet top-ups). "fake" = no money moves, for development and testing;
+    # "razorpay" needs the keys from the Razorpay dashboard (Settings → API Keys, Webhooks).
+    PAYMENT_PROVIDER: Literal["fake", "razorpay"] = "fake"
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    # Push notifications to phones. "console" = printed in the terminal; Firebase comes later.
+    PUSH_PROVIDER: Literal["console"] = "console"
 
     @model_validator(mode="after")
-    def _no_fake_otp_in_production(self):
-        if self.ENVIRONMENT == "production" and self.OTP_PROVIDER == "console":
+    def _real_services_in_production(self):
+        """Production must never run with the pretend services used for development."""
+        if self.ENVIRONMENT != "production":
+            return self
+        if self.OTP_PROVIDER == "console":
             raise ValueError("OTP_PROVIDER=console only prints codes in the terminal; "
                              "production needs a real SMS/WhatsApp provider")
+        if self.PAYMENT_PROVIDER == "fake":
+            raise ValueError("PAYMENT_PROVIDER=fake moves no money; production needs PAYMENT_PROVIDER=razorpay")
+        if self.PAYMENT_PROVIDER == "razorpay" and not (self.RAZORPAY_KEY_ID and self.RAZORPAY_KEY_SECRET
+                                                        and self.RAZORPAY_WEBHOOK_SECRET):
+            raise ValueError("Razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET")
         return self
 
     @property

@@ -6,14 +6,20 @@ mobile app (Customer and Mediator logins) and the Admin web dashboard.
 Built with **Python + FastAPI + PostgreSQL**, hosted on **Supabase**. Same API as the earlier Node.js version: the
 same request and response shapes, extended since.
 
-Status:
-- Done: roles; OTP login for Customers and Mediators, password login for Admins; Admin manages
-  mediators; coupon batches, unique codes, assigning; physical scratch cards: dispatch, delivery,
-  customer claim; wallets (mediator deposit, company
-  wallet, claim transfer, owing, deposits, withdrawals); change password.
-- Matrimony profiles: every field of the design, photos (max 5), Terms, submit and Admin review,
-  Admin Direct Upload, automatic linking when that person signs up.
-- Next: connect the landing website, Razorpay top-ups, reports, notifications, WhatsApp profile import.
+Status (all tested: 206 automated checks):
+- Logins: OTP for Customers and Mediators, password for Admins; change password.
+- Scratch cards: batches, card numbers + secret codes, print file, packs by card range,
+  dispatch, delivered, customer claim (codes never shown to mediators).
+- Wallets: mediator deposit, company wallet, claims, owing, deposits, withdrawals, reminders,
+  online top-ups with Razorpay (fake mode until the keys arrive).
+- Matrimony profiles: every field of the design, photos (max 5), Terms, submit, Admin review,
+  Direct Upload, automatic linking when that person signs up.
+- Landing website: OTP and lead forms connect here; Admin follows up the leads.
+- Notifications: in-app list for everyone; push to phones once Firebase is set up.
+- Admin reports (overview, monthly, per mediator) and CSV exports for Excel.
+- Ready for hosting: Dockerfile; production refuses to start with pretend SMS or payments.
+- Waiting on the team: MSG91 (real SMS), Razorpay keys, Firebase, Supabase Storage key for photos,
+  a sample of the WhatsApp profiles to import, the hosting account.
 
 ## Run it on your computer
 
@@ -81,6 +87,8 @@ Run these from this folder. On Windows the Python inside the project is `.venv\S
 | `.venv\Scripts\python run.py` | Start the server only (checks the database first) |
 | `.venv\Scripts\python -m scripts.walkthrough` | **Guided tour**: the whole scratch-card story step by step, explained (press Enter per step) |
 | `.venv\Scripts\python -m scripts.profile_test` | Test matrimony profiles: fields, photos, Terms, submit, Admin review, Direct Upload (34 checks) |
+| `.venv\Scripts\python -m scripts.features_test` | Test the website connection, leads, top-ups, notifications, reports, exports (32 checks) |
+| `.venv\Scripts\python -m scripts.cleanup_test_data` | Before going live: shows the test data that would be removed (`--yes` really removes it) |
 | `.venv\Scripts\python -m scripts.smoke_test` | Test 96 things against the running server |
 | `.venv\Scripts\python -m scripts.wallet_test` | Test wallets: deposits, claims, owing, withdrawals, safety rules (44 checks) |
 | `.venv\Scripts\python -m alembic upgrade head` | Apply database table changes |

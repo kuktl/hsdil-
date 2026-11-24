@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, Field, model_validator
 
 from app.modules.common import CamelModel, Email, Name, Password, Phone
 
@@ -33,6 +33,14 @@ def _six_digits(v: str) -> str:
 class OtpVerifyIn(CamelModel):
     phone: Phone
     code: Annotated[str, AfterValidator(_six_digits)] = Field(description="The 6-digit code")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_otp_name(cls, data):
+        """The landing website sends the code as "otp"; the app sends "code". Both work."""
+        if isinstance(data, dict) and "code" not in data and "otp" in data:
+            data = {**data, "code": data["otp"]}
+        return data
 
     model_config = {"json_schema_extra": {"example": {"phone": "9876543210", "code": "123456"}}}
 

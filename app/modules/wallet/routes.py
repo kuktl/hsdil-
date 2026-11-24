@@ -81,6 +81,11 @@ def attention(page: Page = Depends(pagination), _: CurrentUser = Depends(admin_o
     return _page(*service.attention_list(db, page.limit, page.offset), page)
 
 
+@admin_router.post("/wallets/reminders", summary="Remind every mediator who is short or owes money")
+def reminders(admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    return {"reminded": service.send_reminders(db, admin.id)}
+
+
 @admin_router.get("/wallet", response_model=CompanyWalletResponse, summary="The company wallet")
 def company_wallet(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
     return {"wallet": service.company_summary(db)}

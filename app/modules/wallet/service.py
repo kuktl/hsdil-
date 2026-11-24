@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from app.errors import conflict, not_found
 from app.logger import log
 from app.models import Coupon, CouponBatch, User, Wallet, WalletTransaction, Withdrawal, utcnow
+from app.modules.notifications.service import notify, notify_admins
 
 ZERO = Decimal("0.00")
 # Coupons a mediator is still responsible for (not yet claimed): their deposit must cover these.
@@ -135,6 +136,7 @@ def record_deposit(db: Session, admin_id: int, mediator_id: int, amount: Decimal
     reference = f"deposit:{secrets.token_hex(6)}"
     _move(db, _mediator_wallet(db, mediator_id, lock=True), "CREDIT", amount, reference,
           f"{note} (recorded by admin #{admin_id})")
+    notify(db, mediator_id, "WALLET_DEPOSIT", "Deposit received", f"₹{amount} was added to your wallet ({note}).")
     db.commit()
     log.success("WALLET", f"Admin #{admin_id} recorded a ₹{amount} deposit from {mediator.name}")
     return wallet_summary(db, mediator_id)
@@ -281,6 +283,8 @@ def request_withdrawal(db: Session, mediator_id: int, amount: Decimal, pay_to: s
     db.add(w)
     db.flush()
     _move(db, wallet, "DEBIT", amount, f"withdrawal:{w.id}", f"Withdrawal to {pay_to} (waiting for Admin)")
+    notify_admins(db, "WITHDRAWAL_REQUESTED", "Withdrawal to approve",
+                  f"Mediator #{mediator_id} asked to withdraw ₹{amount} to {pay_to}.")
     db.commit()
     log.success("WALLET", f"Mediator #{mediator_id} asked to withdraw ₹{amount} (withdrawal #{w.id}, waiting for Admin)")
     return w
@@ -313,6 +317,12 @@ def decide_withdrawal(db: Session, admin_id: int, withdrawal_id: int, paid: bool
     if not paid:
         wallet = db.scalar(select(Wallet).where(Wallet.id == w.wallet_id).with_for_update())
         _move(db, wallet, "CREDIT", w.amount, f"withdrawal-returned:{w.id}", f"Withdrawal #{w.id} rejected: {note}")
+    owner = db.scalar(select(Wallet.user_id).where(Wallet.id == w.wallet_id))
+    if owner is not None:
+        notify(db, owner, f"WITHDRAWAL_{w.status}",
+               "Withdrawal paid" if paid else "Withdrawal rejected",
+               f"₹{w.amount} was sent to {w.pay_to} ({note})." if paid
+               else f"₹{w.amount} is back in your wallet. Reason: {note}")
     db.commit()
     log.success("WALLET", f"Admin #{admin_id} marked withdrawal #{w.id} (₹{w.amount}) as {w.status}")
     return w
@@ -342,3 +352,19 @@ def list_withdrawals(db: Session, *, status: str | None, mediator_id: int | None
              "status": w.status, "pay_to": w.pay_to, "decision_note": w.decision_note,
              "decided_at": w.decided_at, "created_at": w.created_at} for w, kind, uid, name in rows]
     return data, total
+
+
+def send_reminders(db: Session, admin_id: int) -> int:
+    """Reminds every mediator who owes money or whose deposit doesn't cover their cards.
+    (Admin presses a button now; later this can run by itself every morning.)"""
+    rows, _ = attention_list(db, limit=10_000, offset=0)
+    for r in rows:
+        if r["owes"] > 0:
+            title, body = "Please clear your balance", f"You owe ₹{r['owes']}. New cards are paused until it's cleared."
+        else:
+            title, body = "Top up your deposit", (f"Add ₹{r['shortfall']} so your deposit covers the "
+                                                 f"{r['coupons_held']} card(s) you hold.")
+        notify(db, r["mediator_id"], "LOW_DEPOSIT", title, body)
+    db.commit()
+    log.info("WALLET", f"Admin #{admin_id} sent deposit reminders to {len(rows)} mediator(s)")
+    return len(rows)

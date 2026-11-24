@@ -19,6 +19,7 @@ from app import storage
 from app.errors import bad_request, conflict, forbidden, not_found
 from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
+from app.modules.notifications.service import notify, notify_admins
 
 # Required before a profile can be submitted or created by Admin (all marked * in the design).
 # time_of_birth, sub_caste, gothram and city are optional.
@@ -166,6 +167,7 @@ def submit(db: Session, p: CustomerProfile) -> dict:
         raise bad_request(f"Fill in {len(missing)} more item{'s' if len(missing) > 1 else ''} before submitting",
                           [{"field": f, "message": "Required"} for f in missing])
     p.status, p.status_note, p.submitted_at = "SUBMITTED", None, utcnow()
+    notify_admins(db, "PROFILE_SUBMITTED", "Profile waiting for review", f"{p.name} ({p.profile_code}) submitted their profile.")
     db.commit()
     log.success("PROFILES", f"Profile {p.profile_code} ({p.name}) submitted: waiting for Admin review")
     return profile_dict(db, p)
@@ -204,6 +206,13 @@ def set_status(db: Session, admin_id: int, p: CustomerProfile, status: str, note
     p.status, p.status_note = status, (note.strip() if note else None)
     if status == "APPROVED":
         p.approved_at, p.approved_by_id = utcnow(), admin_id
+    if p.user_id is not None:
+        messages = {
+            "APPROVED": ("Your profile is approved", "Your Haldi Matrimony profile is now live."),
+            "REJECTED": ("Your profile needs changes", p.status_note or "Please check your profile and submit again."),
+            "HIDDEN": ("Your profile is hidden", p.status_note or "Contact Haldi Matrimony support for details."),
+        }
+        notify(db, p.user_id, f"PROFILE_{status}", *messages[status])
     db.commit()
     log.success("PROFILES", f"Admin #{admin_id} set profile {p.profile_code} ({p.name}) to {status}"
                             + (f": {p.status_note}" if p.status_note else ""))

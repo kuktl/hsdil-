@@ -27,10 +27,16 @@ class CamelModel(BaseModel):
 # The message is what the app shows the user, so keep it friendly.
 
 def _phone(v: str) -> str:
-    v = v.strip()
-    if not re.fullmatch(r"[6-9]\d{9}", v):
+    """Accepts how people and websites write Indian numbers: "98765 43210", "+919876543210",
+    "91-98765-43210", "09876543210". Always stored as the plain 10 digits."""
+    digits = re.sub(r"[\s\-()]", "", str(v))
+    for prefix in ("+91", "0091", "91", "0"):
+        if digits.startswith(prefix) and len(digits) == len(prefix) + 10:
+            digits = digits[len(prefix):]
+            break
+    if not re.fullmatch(r"[6-9]\d{9}", digits):
         raise ValueError("Enter a valid 10-digit mobile number")
-    return v
+    return digits
 
 
 def _password(v: str) -> str:

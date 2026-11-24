@@ -239,18 +239,65 @@ class Coupon(Base):
 
 
 class Payment(Base):
+    """One online payment through Razorpay (UPI, card, netbanking).
+
+    purpose WALLET_TOPUP: a mediator adds money to their wallet deposit.
+    CREATED (order made, the app opens Razorpay) -> PAID (signature checked, wallet credited
+    once, reference "payment:<id>") or FAILED. The Razorpay webhook can also mark it PAID,
+    in case the app closed before telling us; the wallet is still credited only once."""
+
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
-    batch_id: Mapped[int] = mapped_column(ForeignKey("coupon_batches.id"), nullable=False)
-    coupon_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(20), nullable=False, default="WALLET_TOPUP", server_default="WALLET_TOPUP")
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("coupon_batches.id"))  # not used by top-ups
+    coupon_count: Mapped[int | None] = mapped_column(Integer)                       # not used by top-ups
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     razorpay_order_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     razorpay_payment_id: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(Enum("CREATED", "PAID", "FAILED", name="payment_status"), nullable=False, default="CREATED")
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    failure_reason: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = updated_at()
+
+
+class Lead(Base):
+    """Someone who left their number on the landing website before the app launched:
+    app_notify ("Notify me at launch"), callback ("Request a free call") or
+    verified_signup (verified their number with OTP on the website)."""
+
+    __tablename__ = "leads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    phone: Mapped[str] = mapped_column(String(15), nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(100))
+    looking_for: Mapped[str | None] = mapped_column(String(30))  # Myself, Son, Daughter…
+    best_time: Mapped[str | None] = mapped_column(String(50))
+    intent: Mapped[str | None] = mapped_column(String(50))       # which button opened the login
+    page: Mapped[str | None] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="NEW", index=True)  # NEW, CONTACTED, CLOSED
+    note: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = created_at()
+    updated_at: Mapped[datetime] = updated_at()
+
+
+class Notification(Base):
+    """A message for one person: shown in the app's notification list, and also sent as a
+    push notification to their phones once Firebase is set up (see app/push.py)."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (Index("notifications_user_created_idx", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)  # e.g. PROFILE_APPROVED, CARD_CLAIMED
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(String(500), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
 
 
 class CustomerProfile(Base):
