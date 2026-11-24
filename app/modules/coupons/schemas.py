@@ -1,7 +1,5 @@
-"""Rules for coupon requests, and the shape of coupon answers."""
-
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 
@@ -10,14 +8,12 @@ from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 from app.modules.common import CamelModel, Name, Phone
 
 
-# ------------------------------------------------------------ Field rules
 def _money(v: object) -> Decimal:
-    """Money arrives as a number or string (250 or "250.5") and is kept as an exact
-    2-decimal value (250.50), so there are no rounding errors with rupees."""
+    """Accept a number or numeric string; return an exact two-decimal Decimal."""
     try:
         d = Decimal(str(v))
     except (InvalidOperation, ValueError):
-        raise ValueError("Enter an amount")
+        raise ValueError("Enter an amount") from None
     if not d.is_finite() or d <= 0:
         raise ValueError("Must be more than 0")
     if d > 10_000_000:
@@ -32,9 +28,9 @@ def _discount(v: int) -> int:
 
 
 def _future(v: datetime) -> datetime:
-    if v.tzinfo is None:  # no timezone given: treat it as UTC
-        v = v.replace(tzinfo=timezone.utc)
-    if v <= datetime.now(timezone.utc):
+    if v.tzinfo is None:
+        v = v.replace(tzinfo=UTC)
+    if v <= datetime.now(UTC):
         raise ValueError("Expiry must be in the future")
     return v
 
@@ -58,16 +54,24 @@ Money = Annotated[Decimal, BeforeValidator(_money)]
 Count = Annotated[int, AfterValidator(_count)]
 
 
-# ------------------------------------------------------------ Requests
 class CreateBatchIn(CamelModel):
     name: Annotated[str, AfterValidator(_batch_name)]
-    value: Money   # deducted from the mediator's wallet when a customer claims
-    price: Money   # what a mediator pays per coupon
+    value: Money  # moved from the mediator wallet to the company wallet on claim
+    price: Money
     discount_pct: Annotated[int, AfterValidator(_discount)]
     expires_at: Annotated[datetime, AfterValidator(_future)]
 
-    model_config = {"json_schema_extra": {"example": {
-        "name": "Diwali Offer", "value": 500, "price": 450, "discountPct": 25, "expiresAt": "2026-12-31T18:29:59Z"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "name": "Diwali Offer",
+                "value": 500,
+                "price": 450,
+                "discountPct": 25,
+                "expiresAt": "2026-12-31T18:29:59Z",
+            }
+        }
+    }
 
 
 class GenerateIn(CamelModel):
@@ -77,8 +81,8 @@ class GenerateIn(CamelModel):
 
 
 class AssignIn(CamelModel):
-    """Give a mediator the exact pack of printed cards handed over (fromCard..toCard),
-    or simply the next "count" unassigned cards. Send one or the other."""
+    """Assign either an exact card range (fromCard..toCard) or the next `count` unassigned cards."""
+
     mediator_id: int
     from_card: str | None = Field(None, description="First card number of the pack, e.g. B12-00001")
     to_card: str | None = Field(None, description="Last card number of the pack, e.g. B12-00050")
@@ -104,7 +108,7 @@ def _address(v: str) -> str:
 
 
 def _coupon_code(v: str) -> str:
-    """Accepts what people type from a scratched card: any case, spaces, with or without "HM-"."""
+    """Normalise a typed code (any case, spaces, optional "HM-" prefix) to HM-XXXXXXXX."""
     v = re.sub(r"[\s-]", "", v.upper())
     v = v[2:] if v.startswith("HM") and len(v) == 10 else v
     if not re.fullmatch(r"[A-Z0-9]{8}", v):
@@ -117,9 +121,15 @@ class DispatchIn(CamelModel):
     customer_phone: Phone
     address: Annotated[str, AfterValidator(_address)]
 
-    model_config = {"json_schema_extra": {"example": {
-        "customerName": "Anita Rao", "customerPhone": "9876543210",
-        "address": "12-3-45, Gandhi Nagar, Vijayawada, Andhra Pradesh 520003"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "customerName": "Anita Rao",
+                "customerPhone": "9876543210",
+                "address": "12-3-45, Gandhi Nagar, Vijayawada, Andhra Pradesh 520003",
+            }
+        }
+    }
 
 
 class ClaimIn(CamelModel):
@@ -128,9 +138,7 @@ class ClaimIn(CamelModel):
     model_config = {"json_schema_extra": {"example": {"code": "HM-7KQ2XW9P"}}}
 
 
-# ------------------------------------------------------------ Responses
 class Counts(CamelModel):
-    """How many coupons of a batch are in each status."""
     total: int
     created: int
     assigned: int
@@ -150,10 +158,10 @@ class BatchOut(CamelModel):
     created_at: datetime
     expired: bool
     counts: Counts
-    card_numbers: str | None          # e.g. "B12-00001 to B12-00500"
-    export_count: int                 # times the print file was downloaded
+    card_numbers: str | None  # e.g. "B12-00001 to B12-00500"
+    export_count: int
     last_exported_at: datetime | None
-    printed_at: datetime | None       # Admin confirmed the printed cards arrived
+    printed_at: datetime | None
 
 
 class BatchResponse(CamelModel):
@@ -174,15 +182,15 @@ class GenerateOut(CamelModel):
 
 class AssignOut(CamelModel):
     assigned: int
-    first_card: str                   # e.g. B12-00001
-    last_card: str                    # e.g. B12-00050
+    first_card: str
+    last_card: str
     batch: BatchOut
 
 
 class CouponOut(CamelModel):
     id: int
-    card_no: str                     # printed on the front, e.g. B12-00047
-    code: str | None                 # the SECRET under the scratch layer; empty (null) for mediators
+    card_no: str
+    code: str | None  # null for mediators
     status: str
     batch_id: int
     batch_name: str
@@ -190,7 +198,7 @@ class CouponOut(CamelModel):
     discount_pct: int
     expires_at: datetime
     mediator_id: int | None
-    customer_id: int | None          # who claimed it
+    customer_id: int | None
     delivery_name: str | None
     delivery_phone: str | None
     delivery_address: str | None
@@ -199,8 +207,8 @@ class CouponOut(CamelModel):
     delivered_at: datetime | None
     claimed_at: datetime | None
     created_at: datetime
-    expired: bool  # worked out from the batch's expiry date; never true once claimed
-    mediator_name: str | None = None  # only in the admin list
+    expired: bool  # never true once claimed
+    mediator_name: str | None = None  # admin list only
 
 
 class CouponList(CamelModel):
@@ -211,9 +219,9 @@ class CouponList(CamelModel):
 
 
 class Summary(CamelModel):
-    available: int     # in hand, ready to dispatch
-    dispatched: int    # on the way to customers
-    delivered: int     # received, waiting for the customer to claim
+    available: int
+    dispatched: int
+    delivered: int
     claimed: int
     expired: int
 
@@ -224,7 +232,7 @@ class SummaryOut(CamelModel):
 
 class DispatchOut(CamelModel):
     coupon: CouponOut
-    customer_message: str  # ready-made WhatsApp/SMS text telling the customer what to do
+    customer_message: str  # text the mediator can forward to the customer
 
 
 class CouponResponse(CamelModel):
@@ -241,7 +249,6 @@ class CustomerRow(CamelModel):
 
 
 class ClaimedCoupon(CamelModel):
-    """What the customer sees after scratching. (The coupon's wallet value is not shown.)"""
     id: int
     card_no: str
     code: str

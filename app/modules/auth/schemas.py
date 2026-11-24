@@ -1,5 +1,3 @@
-"""Rules for what the app is allowed to send to /auth, and the shape of the answers."""
-
 import re
 from datetime import datetime
 from typing import Annotated, Literal
@@ -9,7 +7,6 @@ from pydantic import AfterValidator, Field, model_validator
 from app.modules.common import CamelModel, Email, Name, Password, Phone
 
 
-# ----------------------------------------------------------------- OTP (Customers, Mediators)
 class OtpSendIn(CamelModel):
     phone: Phone
 
@@ -18,9 +15,9 @@ class OtpSendIn(CamelModel):
 
 class OtpSendOut(CamelModel):
     sent: bool
-    expires_in_seconds: int          # the code works for this long
-    resend_after_seconds: int        # show "Resend in 00:30" for this long
-    dev_code: str | None = None      # DEVELOPMENT ONLY: the code itself, so testing needs no SMS
+    expires_in_seconds: int
+    resend_after_seconds: int
+    dev_code: str | None = None  # only with OTP_PROVIDER=console
 
 
 def _six_digits(v: str) -> str:
@@ -37,7 +34,7 @@ class OtpVerifyIn(CamelModel):
     @model_validator(mode="before")
     @classmethod
     def _accept_otp_name(cls, data):
-        """The landing website sends the code as "otp"; the app sends "code". Both work."""
+        """Accept "otp" as an alias of "code" (used by the landing website)."""
         if isinstance(data, dict) and "code" not in data and "otp" in data:
             data = {**data, "code": data["otp"]}
         return data
@@ -47,16 +44,21 @@ class OtpVerifyIn(CamelModel):
 
 class CompleteSignupIn(CamelModel):
     signup_token: str = Field(min_length=20, max_length=1000)
-    # Admins can't sign up themselves; only Customers and Mediators can.
     role: Literal["CUSTOMER", "MEDIATOR"]
     name: Name
     email: Email | None = None
 
-    model_config = {"json_schema_extra": {"example": {
-        "signupToken": "paste-the-signupToken-from-verify-here", "role": "CUSTOMER", "name": "Priya Sharma"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "signupToken": "paste-the-signupToken-from-verify-here",
+                "role": "CUSTOMER",
+                "name": "Priya Sharma",
+            }
+        }
+    }
 
 
-# ----------------------------------------------------------------- Password (Admins only)
 class LoginIn(CamelModel):
     phone: Phone
     password: str = Field(min_length=1, max_length=72)
@@ -72,16 +74,16 @@ class RefreshIn(CamelModel):
 
 class ChangePasswordIn(CamelModel):
     current_password: str = Field(min_length=1, max_length=72)
-    new_password: Password  # same rules as sign-up: 8 to 72 characters
+    new_password: Password
 
-    model_config = {"json_schema_extra": {"example": {
-        "currentPassword": "your-current-password", "newPassword": "MyNewPassword2026"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {"currentPassword": "your-current-password", "newPassword": "MyNewPassword2026"}
+        }
+    }
 
 
-# ----------------------------------------------------------------- Responses
 class PublicUser(CamelModel):
-    """The shape of a user we send back to the app. Never includes the password hash."""
-
     id: int
     role: str
     name: str
@@ -102,9 +104,7 @@ class SessionOut(TokensOut):
 
 
 class OtpVerifyOut(CamelModel):
-    """Two possible answers:
-    isNewUser = false -> logged in: user + tokens (same as SessionOut)
-    isNewUser = true  -> new number: signupToken, then call /auth/otp/complete-signup"""
+    """Existing user: user and tokens. New number: signupToken for /auth/otp/complete-signup."""
 
     is_new_user: bool
     user: PublicUser | None = None

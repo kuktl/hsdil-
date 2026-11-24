@@ -1,5 +1,3 @@
-"""Requests and answers for wallets. Money is sent as a string with 2 decimals ("500.00")."""
-
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -12,16 +10,15 @@ from app.modules.coupons.schemas import Money
 Text = Annotated[str, Field(min_length=2, max_length=150)]
 
 
-# ------------------------------------------------------------ Mediator wallet
 class WalletSummary(CamelModel):
-    balance: Decimal                 # below 0 = the mediator owes the company
-    coupons_held: int                # unclaimed, unexpired coupons in hand
-    required_deposit: Decimal        # their total value: what the balance should cover
-    shortfall: Decimal               # how much to add to cover them (0 if covered)
-    spare: Decimal                   # how much could be withdrawn (0 if none)
-    owes: Decimal                    # how much is owed to the company (0 if balance >= 0)
-    can_receive_coupons: bool        # false while the mediator owes
-    message: str                     # one sentence the app can show as-is
+    balance: Decimal  # negative when the mediator owes the company
+    coupons_held: int  # unclaimed, unexpired
+    required_deposit: Decimal  # total value of coupons_held
+    shortfall: Decimal
+    spare: Decimal  # withdrawable amount
+    owes: Decimal
+    can_receive_coupons: bool
+    message: str
     total_credited: Decimal
     total_debited: Decimal
     transactions: int
@@ -38,11 +35,10 @@ class MediatorWalletResponse(CamelModel):
     wallet: WalletSummary
 
 
-# ------------------------------------------------------------ Company wallet
 class CompanyWallet(CamelModel):
     balance: Decimal
-    total_credited: Decimal          # all money in (claims)
-    total_debited: Decimal           # all money out (withdrawals)
+    total_credited: Decimal
+    total_debited: Decimal
     transactions: int
     last_activity_at: datetime | None
 
@@ -51,13 +47,12 @@ class CompanyWalletResponse(CamelModel):
     wallet: CompanyWallet
 
 
-# ------------------------------------------------------------ Statements
 class TransactionRow(CamelModel):
     id: int
-    type: str                        # CREDIT (money in) or DEBIT (money out)
+    type: str  # CREDIT or DEBIT
     amount: Decimal
     balance_after: Decimal
-    reference: str                   # what caused it: claim:45, deposit:…, withdrawal:7
+    reference: str  # e.g. claim:45, withdrawal:7
     note: str | None
     created_at: datetime
 
@@ -69,14 +64,13 @@ class TransactionList(CamelModel):
     total: int
 
 
-# ------------------------------------------------------------ Admin dashboard
 class WalletOverview(CamelModel):
     company_balance: Decimal
     mediator_wallets: int
-    mediator_deposits_held: Decimal  # all mediator balances added up
+    mediator_deposits_held: Decimal  # sum of mediator balances
     mediators_owing: int
     total_owed: Decimal
-    mediators_short: int             # deposit doesn't cover their coupons (but not owing)
+    mediators_short: int  # deposit below required, but not owing
     pending_withdrawals: int
     pending_withdrawals_amount: Decimal
 
@@ -103,17 +97,16 @@ class AttentionList(CamelModel):
     total: int
 
 
-# ------------------------------------------------------------ Deposits and withdrawals
 class DepositIn(CamelModel):
     amount: Money
-    note: Text                       # e.g. "Cash received at office", "UPI ref 4321…"
+    note: Text  # e.g. "Cash received at office"
 
     model_config = {"json_schema_extra": {"example": {"amount": 5000, "note": "Cash received at office"}}}
 
 
 class WithdrawIn(CamelModel):
     amount: Money
-    pay_to: Text                     # UPI id or bank details
+    pay_to: Text  # UPI id or bank details
 
     model_config = {"json_schema_extra": {"example": {"amount": 1000, "payTo": "ravi@upi"}}}
 
@@ -121,24 +114,27 @@ class WithdrawIn(CamelModel):
 class CompanyWithdrawIn(WithdrawIn):
     note: str | None = Field(None, max_length=255)
 
-    model_config = {"json_schema_extra": {"example": {"amount": 1000, "payTo": "Haldi HDFC current account",
-                                                      "note": "Monthly transfer"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {"amount": 1000, "payTo": "Haldi HDFC current account", "note": "Monthly transfer"}
+        }
+    }
 
 
 class DecideIn(CamelModel):
     decision: Literal["PAID", "REJECTED"]
-    note: Text                       # payment reference (UTR) when paid, or the reason when rejected
+    note: Text  # UTR when paid, reason when rejected
 
     model_config = {"json_schema_extra": {"example": {"decision": "PAID", "note": "UPI ref 412345678901"}}}
 
 
 class WithdrawalRow(CamelModel):
     id: int
-    wallet: str                      # MEDIATOR or COMPANY
+    wallet: str  # MEDIATOR or COMPANY
     mediator_id: int | None
     mediator_name: str | None
     amount: Decimal
-    status: str                      # PENDING, PAID, REJECTED
+    status: str  # PENDING, PAID, REJECTED
     pay_to: str
     decision_note: str | None
     decided_at: datetime | None

@@ -1,5 +1,3 @@
-"""/api/v1/me/devices and /api/v1/me/notifications: for every logged-in person (any role)."""
-
 from datetime import datetime
 from typing import Literal
 
@@ -20,7 +18,9 @@ class DeviceIn(CamelModel):
     token: str = Field(min_length=10, max_length=255, description="The push token Firebase gives the app")
     platform: Literal["android", "ios"]
 
-    model_config = {"json_schema_extra": {"example": {"token": "fcm-token-from-the-app-xxxxxxxx", "platform": "android"}}}
+    model_config = {
+        "json_schema_extra": {"example": {"token": "fcm-token-from-the-app-xxxxxxxx", "platform": "android"}}
+    }
 
 
 class ForgetDeviceIn(CamelModel):
@@ -29,7 +29,7 @@ class ForgetDeviceIn(CamelModel):
 
 class NotificationOut(CamelModel):
     id: int
-    kind: str          # e.g. PROFILE_APPROVED, CARD_CLAIMED, WALLET_TOPUP, LOW_DEPOSIT
+    kind: str  # e.g. PROFILE_APPROVED, CARD_CLAIMED, WALLET_TOPUP, LOW_DEPOSIT
     title: str
     body: str
     read_at: datetime | None
@@ -41,7 +41,7 @@ class NotificationList(CamelModel):
     page: int
     limit: int
     total: int
-    unread: int        # for the badge on the bell icon
+    unread: int
 
 
 class ReadIn(CamelModel):
@@ -65,8 +65,12 @@ def forget(data: ForgetDeviceIn, me: CurrentUser = Depends(require_auth), db: Se
 
 
 @router.get("/notifications", response_model=NotificationList, summary="My notifications, newest first")
-def my_notifications(unread_only: bool = Query(False, alias="unreadOnly"), page: Page = Depends(pagination),
-                     me: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
+def my_notifications(
+    unread_only: bool = Query(False, alias="unreadOnly"),
+    page: Page = Depends(pagination),
+    me: CurrentUser = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
     result = service.list_mine(db, me.id, unread_only, page.limit, page.offset)
     return {**result, "page": page.page, "limit": page.limit}
 

@@ -1,31 +1,29 @@
-"""Removes ALL test data before going live (Jira HM-59), keeping the Admin accounts and the tables.
+"""Delete all application data except admin accounts, before go-live.
 
-Deletes: customers and mediators, their profiles and photos, scratch cards and batches, wallets
-and their statements (the company wallet goes back to ₹0), payments, withdrawals, website leads,
-notifications, login sessions and codes.
-Keeps:   real Admin accounts (not the tests' "Test Admin" ones), every table, and the team's own tables (profiles, profile_contacts,
-         whatsapp_inbox), which this script never touches.
+Removes customers, mediators, profiles and photos, cards and batches, wallet history
+(the company wallet is reset to 0), payments, withdrawals, leads, notifications, sessions
+and OTP codes. Admin accounts named "Test Admin" (created by the test suites) are removed
+too. Tables not defined in app/models.py are never touched.
 
-    .venv\\Scripts\\python -m scripts.cleanup_test_data           shows what WOULD be deleted (safe)
-    .venv\\Scripts\\python -m scripts.cleanup_test_data --yes     really deletes (asks to type DELETE)
+    python -m scripts.cleanup_test_data         dry run: show row counts
+    python -m scripts.cleanup_test_data --yes   delete (asks to type DELETE)
 
-There is no undo. Take a backup first (Supabase → Database → Backups).
+This cannot be undone; take a database backup first.
 """
 
+import contextlib
 import sys
 
 from sqlalchemy import text
 
-from app import storage
 from app.config import settings
 from app.database import engine
+from app.integrations import storage
 
-try:
+with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
-except Exception:
-    pass
 
-# Order matters: rows that point at other rows go first.
+# Children before parents (foreign keys).
 STEPS = [
     ("notifications", "DELETE FROM notifications"),
     ("phones registered for push", "DELETE FROM devices"),
@@ -40,7 +38,10 @@ STEPS = [
     ("matrimony profiles", "DELETE FROM customer_profiles"),
     ("mediator wallets", "DELETE FROM wallets WHERE kind = 'MEDIATOR'"),
     ("customers and mediators", "DELETE FROM users WHERE role <> 'ADMIN'"),
-    ("throwaway 'Test Admin' accounts (made by the tests)", "DELETE FROM users WHERE role = 'ADMIN' AND name = 'Test Admin'"),
+    (
+        "throwaway 'Test Admin' accounts (made by the tests)",
+        "DELETE FROM users WHERE role = 'ADMIN' AND name = 'Test Admin'",
+    ),
     ("website leads", "DELETE FROM leads"),
 ]
 COUNT = {sql: "SELECT count(*) FROM " + sql.split("FROM ", 1)[1] for _, sql in STEPS}

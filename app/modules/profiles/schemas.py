@@ -1,9 +1,4 @@
-"""The matrimony profile: every field from the "Direct Upload" design, its rules, and the answers.
-
-Every field is optional while filling in (the app can save part of the form and come back).
-The required ones are checked when the profile is submitted (customer) or created (Admin):
-see REQUIRED in service.py.
-"""
+"""Profile schemas. Fields are optional while drafting; service.REQUIRED is enforced on submit."""
 
 from datetime import date, datetime, time
 from typing import Annotated, Literal
@@ -14,7 +9,8 @@ from app.modules.common import CamelModel, Phone
 
 
 def _text(max_len: int):
-    """Text field: extra spaces removed, can't be blank, at most max_len characters."""
+    """Whitespace-collapsed, non-blank text of at most max_len characters."""
+
     def check(v: str) -> str:
         v = " ".join(str(v).split())
         if not v:
@@ -22,6 +18,7 @@ def _text(max_len: int):
         if len(v) > max_len:
             raise ValueError(f"At most {max_len} characters")
         return v
+
     return Annotated[str, AfterValidator(check)]
 
 
@@ -38,15 +35,13 @@ def _date_of_birth(v: date) -> date:
 Short, Text100, Text150 = _text(50), _text(100), _text(150)
 Text300, Text500, Text1000 = _text(300), _text(500), _text(1000)
 Gender = Literal["MALE", "FEMALE"]
-# The design has Never Married and Divorced; Widowed and Awaiting divorce are common in
-# matrimony apps, so they're accepted too (the team can drop them).
 MaritalStatus = Literal["NEVER_MARRIED", "DIVORCED", "WIDOWED", "AWAITING_DIVORCE"]
 Religion = Literal["HINDU", "CHRISTIAN", "OTHERS"]
 ProfileStatus = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "HIDDEN"]
 
 
 class ProfileFields(CamelModel):
-    """Send only the fields you want to change. Sending null clears a field (except name)."""
+    """Partial update: omitted fields are unchanged; null clears a field (except name)."""
 
     # Profile details
     surname: Text100 | None = None
@@ -87,17 +82,43 @@ class ProfileFields(CamelModel):
     preference_1: Text1000 | None = None
     preference_2: Text1000 | None = None
 
-    model_config = {"json_schema_extra": {"example": {
-        "surname": "Ginna", "name": "Bindhu Madhavi", "gender": "FEMALE", "dateOfBirth": "1998-03-14",
-        "timeOfBirth": "06:45", "birthplace": "Vijayawada", "heightCm": 160, "nakshatram": "Rohini",
-        "rasi": "Vrishabha", "sign": "Taurus", "complexion": "Wheatish", "fairness": "Fair",
-        "maritalStatus": "NEVER_MARRIED", "religion": "HINDU", "caste": "Kamma", "employedAt": "Infosys",
-        "qualification": "B.Tech", "annualIncome": "6-8 LPA", "profession": "Software Engineer",
-        "currentAddress": "Madhapur, Hyderabad", "fatherName": "Ramesh Ginna",
-        "fatherOccupation": "Business", "motherName": "Lakshmi Ginna", "motherOccupation": "Homemaker",
-        "siblingsCount": 1, "siblingsDetails": "Brother Sai, married", "nativePlace": "Guntur",
-        "familyAddress": "Brodipet, Guntur", "contactPhone": "9876543210",
-        "preference1": "Educated, settled in Hyderabad", "preference2": "Same community preferred"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "surname": "Ginna",
+                "name": "Bindhu Madhavi",
+                "gender": "FEMALE",
+                "dateOfBirth": "1998-03-14",
+                "timeOfBirth": "06:45",
+                "birthplace": "Vijayawada",
+                "heightCm": 160,
+                "nakshatram": "Rohini",
+                "rasi": "Vrishabha",
+                "sign": "Taurus",
+                "complexion": "Wheatish",
+                "fairness": "Fair",
+                "maritalStatus": "NEVER_MARRIED",
+                "religion": "HINDU",
+                "caste": "Kamma",
+                "employedAt": "Infosys",
+                "qualification": "B.Tech",
+                "annualIncome": "6-8 LPA",
+                "profession": "Software Engineer",
+                "currentAddress": "Madhapur, Hyderabad",
+                "fatherName": "Ramesh Ginna",
+                "fatherOccupation": "Business",
+                "motherName": "Lakshmi Ginna",
+                "motherOccupation": "Homemaker",
+                "siblingsCount": 1,
+                "siblingsDetails": "Brother Sai, married",
+                "nativePlace": "Guntur",
+                "familyAddress": "Brodipet, Guntur",
+                "contactPhone": "9876543210",
+                "preference1": "Educated, settled in Hyderabad",
+                "preference2": "Same community preferred",
+            }
+        }
+    }
 
 
 class AcceptTermsIn(CamelModel):
@@ -117,24 +138,23 @@ class StatusIn(CamelModel):
     model_config = {"json_schema_extra": {"example": {"status": "REJECTED", "note": "Please add a clear face photo"}}}
 
 
-# ------------------------------------------------------------ Answers
 class PhotoOut(CamelModel):
     id: int
-    position: int          # 1 = main photo
+    position: int  # 1 = main photo
     content_type: str
     size_bytes: int
-    url: str               # needs the same login token as every other request
+    url: str  # requires the bearer token
 
 
 class ProfileOut(ProfileFields):
     id: int
-    profile_code: str      # e.g. HP000123, for talking about a profile
+    profile_code: str  # e.g. HP000123
     status: ProfileStatus
     status_note: str | None
-    source: str            # APP (filled by the customer) or ADMIN (Direct Upload)
-    user_id: int | None    # empty until the person signs up
+    source: str  # APP or ADMIN
+    user_id: int | None  # null until the person signs up
     photos: list[PhotoOut]
-    missing_fields: list[str]   # what still needs filling before submitting (field names as sent)
+    missing_fields: list[str]  # camelCase names still required before submitting
     is_complete: bool
     terms_accepted_at: datetime | None
     submitted_at: datetime | None

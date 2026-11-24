@@ -1,10 +1,4 @@
-"""Where uploaded files (profile photos) are kept.
-
-Now:    a folder on the server's disk (UPLOAD_DIR in .env, default "uploads", never in Git).
-Later:  Supabase Storage, before going live. A hosted server's disk is wiped on every
-        redeploy, so only this file will change; the rest of the app just calls
-        save / read / delete with a "key" like "profiles/12/3f9c….jpg".
-"""
+"""File storage for uploads, keyed by relative path. Local disk under UPLOAD_DIR."""
 
 from pathlib import Path
 
@@ -15,8 +9,8 @@ _ROOT = Path(settings.UPLOAD_DIR).resolve()
 
 def _path(key: str) -> Path:
     path = (_ROOT / key).resolve()
-    if _ROOT not in path.parents:  # never step outside the upload folder
-        raise ValueError(f"bad storage key {key!r}")
+    if _ROOT not in path.parents:
+        raise ValueError(f"invalid storage key {key!r}")
     return path
 
 

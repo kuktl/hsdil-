@@ -1,5 +1,3 @@
-"""Shapes for "who am I" and Admin mediator management."""
-
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
@@ -13,25 +11,25 @@ class WalletOut(CamelModel):
 
 
 class ProfileOut(CamelModel):
-    """Short version; the full profile is at GET /me/profile."""
+    """Summary; the full profile is at GET /me/profile."""
+
     id: int
     profile_code: str
-    status: str            # DRAFT, SUBMITTED, APPROVED, REJECTED or HIDDEN
+    status: str  # DRAFT, SUBMITTED, APPROVED, REJECTED or HIDDEN
     name: str
-    is_complete: bool      # every required field, a photo and the Terms are done
+    is_complete: bool  # required fields, a photo and accepted terms
 
 
 class MeOut(CamelModel):
     user: PublicUser
-    wallet: WalletOut | None = None     # only for mediators
-    profile: ProfileOut | None = None   # only for customers
+    wallet: WalletOut | None = None  # mediators
+    profile: ProfileOut | None = None  # customers
 
 
 class CreateMediatorIn(CamelModel):
     name: Name
     phone: Phone
     email: Email | None = None
-    # No password: the mediator logs in with an OTP code sent to this phone.
 
     model_config = {"json_schema_extra": {"example": {"name": "Ravi Kumar", "phone": "9812345678"}}}
 

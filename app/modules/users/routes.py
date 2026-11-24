@@ -1,5 +1,3 @@
-"""The /api/v1/me and /api/v1/admin/mediators URLs."""
-
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends
@@ -11,11 +9,18 @@ from app.deps import CurrentUser, require_auth, require_role
 from app.errors import bad_request, not_found
 from app.logger import log, mask_phone
 from app.models import User, Wallet
-from app.modules.profiles.service import summary as profile_summary
 from app.modules.auth.schemas import PublicUser
 from app.modules.auth.service import revoke_all_for_user
+from app.modules.profiles.service import summary as profile_summary
 from app.modules.users.schemas import (
-    CreateMediatorIn, MediatorList, MediatorRow, MeOut, ProfileOut, StatusIn, UserOut, WalletOut,
+    CreateMediatorIn,
+    MediatorList,
+    MediatorRow,
+    MeOut,
+    ProfileOut,
+    StatusIn,
+    UserOut,
+    WalletOut,
 )
 from app.modules.users.service import create_user, get_user
 from app.utils import Page, pagination
@@ -23,8 +28,12 @@ from app.utils import Page, pagination
 router = APIRouter(tags=["Account"])
 
 
-@router.get("/me", response_model=MeOut, response_model_exclude_unset=True,
-            summary="Who is logged in (the app uses role to pick screens)")
+@router.get(
+    "/me",
+    response_model=MeOut,
+    response_model_exclude_unset=True,
+    summary="Current user, with wallet or profile summary",
+)
 def me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
     user = get_user(db, current.id)
     result = MeOut(user=PublicUser.model_validate(user))
@@ -37,39 +46,56 @@ def me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_d
     return result
 
 
-# ---------------------------------------------------------------- Admin only
 admin_router = APIRouter(prefix="/admin", tags=["Admin: Mediators"])
 
 
 @admin_router.post("/mediators", status_code=201, response_model=UserOut, summary="Create a mediator account")
-def create_mediator(data: CreateMediatorIn, admin: CurrentUser = Depends(require_role("ADMIN")),
-                    db: Session = Depends(get_db)):
-    user = create_user(db, role="MEDIATOR", name=data.name, phone=data.phone, email=data.email,
-                       created_by_id=admin.id)
-    log.success("USERS", f"Admin #{admin.id} created mediator {user.name} (user #{user.id}, phone {mask_phone(user.phone)})")
+def create_mediator(
+    data: CreateMediatorIn, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
+    user = create_user(db, role="MEDIATOR", name=data.name, phone=data.phone, email=data.email, created_by_id=admin.id)
+    log.success(
+        "USERS", f"Admin #{admin.id} created mediator {user.name} (user #{user.id}, phone {mask_phone(user.phone)})"
+    )
     return UserOut(user=PublicUser.model_validate(user))
 
 
 @admin_router.get("/mediators", response_model=MediatorList, summary="List mediators with wallet balances")
-def list_mediators(page: Page = Depends(pagination), _: CurrentUser = Depends(require_role("ADMIN")),
-                   db: Session = Depends(get_db)):
-    rows = db.execute(
-        select(User.id, User.name, User.phone, User.email, User.status, User.created_at,
-               Wallet.balance.label("wallet_balance"))
-        .outerjoin(Wallet, Wallet.user_id == User.id)
-        .where(User.role == "MEDIATOR")
-        .order_by(User.created_at.desc(), User.id.desc())
-        .limit(page.limit).offset(page.offset)
-    ).mappings().all()
+def list_mediators(
+    page: Page = Depends(pagination), _: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
+    rows = (
+        db.execute(
+            select(
+                User.id,
+                User.name,
+                User.phone,
+                User.email,
+                User.status,
+                User.created_at,
+                Wallet.balance.label("wallet_balance"),
+            )
+            .outerjoin(Wallet, Wallet.user_id == User.id)
+            .where(User.role == "MEDIATOR")
+            .order_by(User.created_at.desc(), User.id.desc())
+            .limit(page.limit)
+            .offset(page.offset)
+        )
+        .mappings()
+        .all()
+    )
     total = db.scalar(select(func.count()).select_from(User).where(User.role == "MEDIATOR")) or 0
-    return MediatorList(data=[MediatorRow.model_validate(dict(r)) for r in rows],
-                        page=page.page, limit=page.limit, total=total)
+    return MediatorList(
+        data=[MediatorRow.model_validate(dict(r)) for r in rows], page=page.page, limit=page.limit, total=total
+    )
 
 
-@admin_router.patch("/users/{id}/status", response_model=UserOut,
-                    summary="Block or unblock a user (blocking logs them out everywhere)")
-def set_status(id: int, data: StatusIn, admin: CurrentUser = Depends(require_role("ADMIN")),
-               db: Session = Depends(get_db)):
+@admin_router.patch(
+    "/users/{id}/status", response_model=UserOut, summary="Block or unblock a user (blocking logs them out everywhere)"
+)
+def set_status(
+    id: int, data: StatusIn, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
     if id == admin.id:
         raise bad_request("You can't change your own status")
     target = db.get(User, id)
@@ -80,8 +106,7 @@ def set_status(id: int, data: StatusIn, admin: CurrentUser = Depends(require_rol
 
     target.status = data.status
     db.commit()
-    # Blocking logs the person out of every phone immediately (within 15 minutes
-    # for any access token they already hold).
+    # Refresh tokens are revoked now; access tokens already issued expire on their own.
     if data.status == "BLOCKED":
         revoke_all_for_user(db, id, "BLOCKED")
     action = "BLOCKED" if data.status == "BLOCKED" else "unblocked"

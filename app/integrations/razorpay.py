@@ -1,18 +1,7 @@
-"""Talks to Razorpay (online payments: UPI, cards, netbanking).
+"""Razorpay orders and signature verification (PAYMENT_PROVIDER).
 
-PAYMENT_PROVIDER in .env:
-  fake      Development and testing: no money moves and Razorpay isn't contacted. Orders
-            get ids like "order_fake_…" and are "paid" with a test signature.
-  razorpay  Real Razorpay: needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET (Dashboard → Settings
-            → API Keys; test keys start with rzp_test_) and RAZORPAY_WEBHOOK_SECRET.
-
-How a payment works (Razorpay's standard flow):
-  1. Backend creates an ORDER for the amount (never trust an amount from the app).
-  2. The app opens Razorpay's payment screen with that order; the person pays.
-  3. Razorpay gives the app (order_id, payment_id, signature). The app sends them here.
-  4. Backend checks the signature: HMAC-SHA256(key_secret, "order_id|payment_id"). Only
-     Razorpay and we know the secret, so a valid signature proves the payment is real.
-  5. Razorpay also calls our webhook; that's the backup if the app closes before step 3.
+With "fake", no request leaves the server: orders get local ids and signatures are
+computed with FAKE_SECRET, so the full flow can be exercised in development.
 """
 
 import hashlib
@@ -25,10 +14,10 @@ from app.config import settings
 from app.errors import AppError
 
 FAKE_SECRET = "fake-razorpay-secret-for-development-only"
+_ORDERS_URL = "https://api.razorpay.com/v1/orders"
 
 
 def key_id() -> str:
-    """Public key the app needs to open Razorpay's payment screen."""
     return settings.RAZORPAY_KEY_ID if settings.PAYMENT_PROVIDER == "razorpay" else "rzp_test_fake"
 
 
@@ -48,9 +37,12 @@ def create_order(amount_paise: int, receipt: str) -> str:
     if settings.PAYMENT_PROVIDER == "fake":
         return "order_fake_" + secrets.token_hex(7)
     try:
-        r = httpx.post("https://api.razorpay.com/v1/orders", timeout=20,
-                       auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
-                       json={"amount": amount_paise, "currency": "INR", "receipt": receipt})
+        r = httpx.post(
+            _ORDERS_URL,
+            timeout=20,
+            auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
+            json={"amount": amount_paise, "currency": "INR", "receipt": receipt},
+        )
         r.raise_for_status()
         return r.json()["id"]
     except (httpx.HTTPError, KeyError) as e:
@@ -58,6 +50,7 @@ def create_order(amount_paise: int, receipt: str) -> str:
 
 
 def signature_ok(order_id: str, payment_id: str, signature: str) -> bool:
+    """Checkout signature: HMAC-SHA256(key_secret, "order_id|payment_id")."""
     return hmac.compare_digest(_hmac(_key_secret(), f"{order_id}|{payment_id}".encode()), signature)
 
 
@@ -66,5 +59,4 @@ def webhook_ok(raw_body: bytes, signature: str) -> bool:
 
 
 def fake_signature(order_id: str, payment_id: str) -> str:
-    """Development only: the signature Razorpay WOULD send, so tests can 'pay'."""
     return _hmac(FAKE_SECRET, f"{order_id}|{payment_id}".encode())

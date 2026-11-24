@@ -1,12 +1,4 @@
-"""Leads from the landing website (haldi-matrimony.vercel.app) before the app launches.
-
-The website's js/config.js points FORM_ENDPOINT here (POST /api/v1/leads). It sends:
-  {"type": "app_notify",      "phone": "+919876543210", "page": …, "at": …}
-  {"type": "callback",        "name": …, "phone": …, "for": "Daughter", "time": "Evening (4–8)", …}
-  {"type": "verified_signup", "phone": …, "intent": …}     (after OTP on the website)
-The website only checks that the answer is OK, so this answers {"ok": true}.
-Admin works through them: NEW -> CONTACTED -> CLOSED.
-"""
+"""Landing website leads (app_notify, callback, verified_signup). Status: NEW -> CONTACTED -> CLOSED."""
 
 from datetime import datetime, timedelta
 from typing import Literal
@@ -42,7 +34,7 @@ class LeadIn(CamelModel):
     @model_validator(mode="before")
     @classmethod
     def _website_names(cls, data):
-        """The website calls them "for" and "time"."""
+        """Map the website's "for" and "time" keys."""
         if isinstance(data, dict):
             data = dict(data)
             if "for" in data and "lookingFor" not in data:
@@ -51,8 +43,17 @@ class LeadIn(CamelModel):
                 data["bestTime"] = data.pop("time")
         return data
 
-    model_config = {"json_schema_extra": {"example": {
-        "type": "callback", "name": "Lakshmi", "phone": "+919876543210", "for": "Daughter", "time": "Evening (4–8)"}}}
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "type": "callback",
+                "name": "Lakshmi",
+                "phone": "+919876543210",
+                "for": "Daughter",
+                "time": "Evening (4–8)",
+            }
+        }
+    }
 
 
 class LeadOk(CamelModel):
@@ -86,16 +87,22 @@ class LeadUpdateIn(CamelModel):
     note: str | None = Field(None, max_length=500)
 
 
-# ============================================================== Public (the website)
 router = APIRouter(tags=["Website leads"])
 
 
-@router.post("/leads", response_model=LeadOk, dependencies=[Depends(auth_rate_limit)],
-             summary="The landing website's forms: notify me, request a call, verified sign-up")
+@router.post(
+    "/leads",
+    response_model=LeadOk,
+    dependencies=[Depends(auth_rate_limit)],
+    summary="The landing website's forms: notify me, request a call, verified sign-up",
+)
 def create_lead(data: LeadIn, db: Session = Depends(get_db)):
-    # The same number pressing the same button again within a day updates the earlier lead.
-    earlier = db.scalar(select(Lead).where(Lead.phone == data.phone, Lead.type == data.type,
-                                           Lead.created_at > utcnow() - timedelta(days=1)))
+    # A repeat submission of the same type within a day updates the earlier lead.
+    earlier = db.scalar(
+        select(Lead).where(
+            Lead.phone == data.phone, Lead.type == data.type, Lead.created_at > utcnow() - timedelta(days=1)
+        )
+    )
     values = data.model_dump(exclude_unset=True)
     if earlier is not None:
         for k, v in values.items():
@@ -106,23 +113,31 @@ def create_lead(data: LeadIn, db: Session = Depends(get_db)):
         db.add(lead)
         db.flush()
         if data.type == "callback":
-            notify_admins(db, "LEAD_CALLBACK", "Call-back requested",
-                          f"{data.name or 'Someone'} ({data.phone}) asked for a call"
-                          + (f", {data.best_time}" if data.best_time else ""))
+            notify_admins(
+                db,
+                "LEAD_CALLBACK",
+                "Call-back requested",
+                f"{data.name or 'Someone'} ({data.phone}) asked for a call"
+                + (f", {data.best_time}" if data.best_time else ""),
+            )
         log.success("LEADS", f"New website lead #{lead.id}: {data.type} from {mask_phone(data.phone)}")
     db.commit()
     return {"ok": True}
 
 
-# ============================================================== Admin
 admin_router = APIRouter(prefix="/admin/leads", tags=["Admin: Website leads"])
 admin_only = require_role("ADMIN")
 
 
 @admin_router.get("", response_model=LeadList, summary="Website leads, newest first")
-def list_leads(type: LeadType | None = Query(None), status: LeadStatus | None = Query(None),
-               q: str | None = Query(None, max_length=100, description="Name or phone"),
-               page: Page = Depends(pagination), _: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+def list_leads(
+    type: LeadType | None = Query(None),
+    status: LeadStatus | None = Query(None),
+    q: str | None = Query(None, max_length=100, description="Name or phone"),
+    page: Page = Depends(pagination),
+    _: CurrentUser = Depends(admin_only),
+    db: Session = Depends(get_db),
+):
     query = select(Lead)
     if type:
         query = query.where(Lead.type == type)

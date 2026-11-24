@@ -1,0 +1,24 @@
+[project]
+name = "haldi-backend"
+version = "1.0.0"
+description = "Backend API for the Haldi Matrimony app"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "ISC", "RUF"]
+ignore = [
+    "B008",    # FastAPI dependencies are declared as default arguments (Depends, Query, File)
+    "RUF012",  # Pydantic model_config is a class attribute by design
+    "ISC001",  # conflicts with the formatter
+    "RUF001",  # "₹" and typographic quotes in user-facing text are intentional
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "scripts", "tests"]

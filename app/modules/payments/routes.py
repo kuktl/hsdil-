@@ -1,11 +1,7 @@
-"""Wallet top-ups: a mediator adds money to their wallet deposit with Razorpay.
+"""Mediator wallet top-ups through Razorpay.
 
-Mediator:  POST /mediator/wallet/topups          {amount}  -> order for Razorpay's payment screen
-           POST /mediator/wallet/topups/verify   {orderId, paymentId, signature} -> wallet credited
-           GET  /mediator/wallet/topups          my top-ups
-           POST /mediator/wallet/topups/{id}/fake-pay   DEVELOPMENT ONLY: pretend the payment worked
-Razorpay:  POST /payments/razorpay/webhook       backup confirmation from Razorpay's servers
-Admin:     GET  /admin/payments                  every top-up
+The app creates an order, completes Razorpay checkout and posts the signed result to /verify.
+The webhook confirms the same payment server-to-server; whichever arrives first credits the wallet.
 """
 
 import json
@@ -19,11 +15,11 @@ from pydantic import AfterValidator, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import payments as gateway
 from app.config import settings
 from app.database import get_db
 from app.deps import CurrentUser, require_role
-from app.errors import bad_request, conflict, not_found
+from app.errors import bad_request, not_found
+from app.integrations import razorpay as gateway
 from app.logger import log
 from app.models import Payment, User, utcnow
 from app.modules.common import CamelModel
@@ -49,12 +45,12 @@ class TopupIn(CamelModel):
 
 class TopupOrderOut(CamelModel):
     payment_id: int
-    order_id: str          # give these to Razorpay's checkout in the app
+    order_id: str
     amount: Decimal
     amount_paise: int
     currency: str
     key_id: str
-    provider: str          # "fake" in development: use /fake-pay instead of Razorpay's screen
+    provider: str  # "fake" in development: complete with /fake-pay
 
 
 class VerifyIn(CamelModel):
@@ -69,7 +65,7 @@ class PaymentOut(CamelModel):
     mediator_name: str | None = None
     purpose: str
     amount: Decimal
-    status: str            # CREATED, PAID, FAILED
+    status: str  # CREATED, PAID, FAILED
     razorpay_order_id: str
     razorpay_payment_id: str | None
     paid_at: datetime | None
@@ -91,14 +87,28 @@ class PaymentList(CamelModel):
 
 
 def _payment_dict(p: Payment, name: str | None = None) -> dict:
-    return {**{c: getattr(p, c) for c in ("id", "mediator_id", "purpose", "amount", "status", "razorpay_order_id",
-                                          "razorpay_payment_id", "paid_at", "failure_reason", "created_at")},
-            "mediator_name": name}
+    return {
+        **{
+            c: getattr(p, c)
+            for c in (
+                "id",
+                "mediator_id",
+                "purpose",
+                "amount",
+                "status",
+                "razorpay_order_id",
+                "razorpay_payment_id",
+                "paid_at",
+                "failure_reason",
+                "created_at",
+            )
+        },
+        "mediator_name": name,
+    }
 
 
 def _mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str) -> Payment:
-    """The one place a top-up becomes PAID and credits the wallet. Safe to call twice
-    (app + webhook): the row is locked, and the wallet reference "payment:<id>" is used once."""
+    """Mark a top-up PAID and credit the wallet. Idempotent (row lock + reference payment:<id>)."""
     p = db.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
     if p.status == "PAID":
         log.info("PAYMENTS", f"Top-up #{p.id} was already paid (confirmation again via {via}). Nothing to do.")
@@ -111,41 +121,62 @@ def _mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str)
     return p
 
 
-# ============================================================== Mediator
 mediator_router = APIRouter(prefix="/mediator/wallet/topups", tags=["Mediator: Wallet"])
 mediator_only = require_role("MEDIATOR")
 
 
-@mediator_router.post("", status_code=201, response_model=TopupOrderOut,
-                      summary="Start a wallet top-up: returns the order for Razorpay's payment screen")
+@mediator_router.post(
+    "",
+    status_code=201,
+    response_model=TopupOrderOut,
+    summary="Start a wallet top-up: returns the order for Razorpay's payment screen",
+)
 def start_topup(data: TopupIn, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
     paise = int(data.amount * 100)
     order_id = gateway.create_order(paise, receipt=f"topup-{me.id}-{secrets.token_hex(4)}")
-    p = Payment(mediator_id=me.id, purpose="WALLET_TOPUP", amount=data.amount, razorpay_order_id=order_id, status="CREATED")
+    p = Payment(
+        mediator_id=me.id, purpose="WALLET_TOPUP", amount=data.amount, razorpay_order_id=order_id, status="CREATED"
+    )
     db.add(p)
     db.commit()
     log.info("PAYMENTS", f"Mediator #{me.id} started a ₹{data.amount} top-up (#{p.id}, order {order_id})")
-    return {"payment_id": p.id, "order_id": order_id, "amount": data.amount, "amount_paise": paise,
-            "currency": "INR", "key_id": gateway.key_id(), "provider": settings.PAYMENT_PROVIDER}
+    return {
+        "payment_id": p.id,
+        "order_id": order_id,
+        "amount": data.amount,
+        "amount_paise": paise,
+        "currency": "INR",
+        "key_id": gateway.key_id(),
+        "provider": settings.PAYMENT_PROVIDER,
+    }
 
 
-@mediator_router.post("/verify", response_model=TopupResult,
-                      summary="After paying: send Razorpay's order id, payment id and signature")
+@mediator_router.post(
+    "/verify", response_model=TopupResult, summary="After paying: send Razorpay's order id, payment id and signature"
+)
 def verify_topup(data: VerifyIn, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
     p = db.scalar(select(Payment).where(Payment.razorpay_order_id == data.order_id, Payment.mediator_id == me.id))
     if p is None:
         raise not_found("Top-up not found")
     if not gateway.signature_ok(data.order_id, data.payment_id, data.signature):
         log.warn("PAYMENTS", f"Top-up #{p.id}: the payment signature doesn't match. Not crediting the wallet.")
-        raise bad_request("This payment couldn't be confirmed. If money was taken, it will be added automatically "
-                          "or refunded by Razorpay.")
+        raise bad_request(
+            "This payment couldn't be confirmed. If money was taken, it will be added automatically "
+            "or refunded by Razorpay."
+        )
     p = _mark_paid(db, p.id, data.payment_id, via="app")
-    return {"payment": _payment_dict(p), "wallet_balance": wallet_summary(db, me.id)["balance"],
-            "message": f"₹{p.amount} added to your wallet"}
+    return {
+        "payment": _payment_dict(p),
+        "wallet_balance": wallet_summary(db, me.id)["balance"],
+        "message": f"₹{p.amount} added to your wallet",
+    }
 
 
-@mediator_router.post("/{id}/fake-pay", response_model=TopupResult,
-                      summary="DEVELOPMENT ONLY: pretend the Razorpay payment succeeded (fake provider)")
+@mediator_router.post(
+    "/{id}/fake-pay",
+    response_model=TopupResult,
+    summary="DEVELOPMENT ONLY: pretend the Razorpay payment succeeded (fake provider)",
+)
 def fake_pay(id: int, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
     if settings.PAYMENT_PROVIDER != "fake":
         raise not_found("Not available")
@@ -153,23 +184,33 @@ def fake_pay(id: int, me: CurrentUser = Depends(mediator_only), db: Session = De
     if p is None:
         raise not_found("Top-up not found")
     payment_id = "pay_fake_" + secrets.token_hex(7)
-    return verify_topup(VerifyIn(order_id=p.razorpay_order_id, payment_id=payment_id,
-                                 signature=gateway.fake_signature(p.razorpay_order_id, payment_id)), me, db)
+    return verify_topup(
+        VerifyIn(
+            order_id=p.razorpay_order_id,
+            payment_id=payment_id,
+            signature=gateway.fake_signature(p.razorpay_order_id, payment_id),
+        ),
+        me,
+        db,
+    )
 
 
 @mediator_router.get("", response_model=PaymentList, summary="My top-ups, newest first")
-def my_topups(page: Page = Depends(pagination), me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
+def my_topups(
+    page: Page = Depends(pagination), me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)
+):
     query = select(Payment).where(Payment.mediator_id == me.id)
     rows = db.scalars(query.order_by(Payment.id.desc()).limit(page.limit).offset(page.offset)).all()
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     return {"data": [_payment_dict(p) for p in rows], "page": page.page, "limit": page.limit, "total": total}
 
 
-# ============================================================== Razorpay's servers
 webhook_router = APIRouter(prefix="/payments", tags=["Payments: Razorpay webhook"])
 
 
-@webhook_router.post("/razorpay/webhook", summary="Razorpay tells us about payments (set this URL in the Razorpay dashboard)")
+@webhook_router.post(
+    "/razorpay/webhook", summary="Razorpay tells us about payments (set this URL in the Razorpay dashboard)"
+)
 async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
     raw = await request.body()
     if not gateway.webhook_ok(raw, request.headers.get("X-Razorpay-Signature", "")):
@@ -191,14 +232,17 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-# ============================================================== Admin
 admin_router = APIRouter(prefix="/admin/payments", tags=["Admin: Wallets"])
 
 
 @admin_router.get("", response_model=PaymentList, summary="All online top-ups, newest first")
-def all_payments(status: Literal["CREATED", "PAID", "FAILED"] | None = Query(None),
-                 mediator_id: int | None = Query(None, alias="mediatorId"), page: Page = Depends(pagination),
-                 _: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)):
+def all_payments(
+    status: Literal["CREATED", "PAID", "FAILED"] | None = Query(None),
+    mediator_id: int | None = Query(None, alias="mediatorId"),
+    page: Page = Depends(pagination),
+    _: CurrentUser = Depends(require_role("ADMIN")),
+    db: Session = Depends(get_db),
+):
     query = select(Payment, User.name).join(User, User.id == Payment.mediator_id)
     if status:
         query = query.where(Payment.status == status)

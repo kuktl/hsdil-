@@ -1,10 +1,9 @@
-"""Tests matrimony profiles end to end: fill in, rules, photos, Terms, submit, Admin review,
-Direct Upload, and linking an Admin-made profile when that person signs up.
+"""End-to-end profile checks: drafting, validation, photos, terms, review, direct upload, linking.
 
-Start the server first (python local.py), then in another terminal:
-    .venv\\Scripts\\python -m scripts.profile_test
+Requires a running server:  python -m tests.profiles
 """
 
+import contextlib
 import os
 import random
 import sys
@@ -12,27 +11,46 @@ import sys
 import httpx
 from dotenv import load_dotenv
 
-try:
+with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
-except Exception:
-    pass
 
 load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
 client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
 passed = failed = 0
 
-PNG = b"\x89PNG\r\n\x1a\n"  # the first bytes of every PNG file
+PNG = b"\x89PNG\r\n\x1a\n"  # PNG signature
 FULL = {
-    "surname": "Ginna", "name": "Bindhu Madhavi", "gender": "FEMALE", "dateOfBirth": "1998-03-14",
-    "timeOfBirth": "06:45", "birthplace": "Vijayawada", "heightCm": 160, "nakshatram": "Rohini",
-    "rasi": "Vrishabha", "sign": "Taurus", "complexion": "Wheatish", "fairness": "Fair",
-    "maritalStatus": "NEVER_MARRIED", "religion": "HINDU", "caste": "Kamma", "employedAt": "Infosys",
-    "qualification": "B.Tech", "annualIncome": "6-8 LPA", "profession": "Software Engineer",
-    "currentAddress": "Madhapur, Hyderabad", "fatherName": "Ramesh Ginna", "fatherOccupation": "Business",
-    "motherName": "Lakshmi Ginna", "motherOccupation": "Homemaker", "siblingsCount": 1,
-    "siblingsDetails": "Brother Sai, married", "nativePlace": "Guntur", "familyAddress": "Brodipet, Guntur",
-    "preference1": "Educated, settled in Hyderabad", "preference2": "Same community preferred",
+    "surname": "Ginna",
+    "name": "Bindhu Madhavi",
+    "gender": "FEMALE",
+    "dateOfBirth": "1998-03-14",
+    "timeOfBirth": "06:45",
+    "birthplace": "Vijayawada",
+    "heightCm": 160,
+    "nakshatram": "Rohini",
+    "rasi": "Vrishabha",
+    "sign": "Taurus",
+    "complexion": "Wheatish",
+    "fairness": "Fair",
+    "maritalStatus": "NEVER_MARRIED",
+    "religion": "HINDU",
+    "caste": "Kamma",
+    "employedAt": "Infosys",
+    "qualification": "B.Tech",
+    "annualIncome": "6-8 LPA",
+    "profession": "Software Engineer",
+    "currentAddress": "Madhapur, Hyderabad",
+    "fatherName": "Ramesh Ginna",
+    "fatherOccupation": "Business",
+    "motherName": "Lakshmi Ginna",
+    "motherOccupation": "Homemaker",
+    "siblingsCount": 1,
+    "siblingsDetails": "Brother Sai, married",
+    "nativePlace": "Guntur",
+    "familyAddress": "Brodipet, Guntur",
+    "preference1": "Educated, settled in Hyderabad",
+    "preference2": "Same community preferred",
 }
 
 
@@ -72,17 +90,27 @@ def upload(path: str, token: str, data: bytes, name: str = "photo.png", kind: st
 
 def main() -> int:
     print(f"Testing profiles against {BASE}\n")
-    s, d = req("POST", "/auth/login", json={"phone": os.environ["SEED_ADMIN_PHONE"],
-                                             "password": os.environ["SEED_ADMIN_PASSWORD"]})
+    s, d = req(
+        "POST",
+        "/auth/login",
+        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
+    )
     admin = d["accessToken"]
     cust, cust_phone = signup("CUSTOMER", "Bindhu")
 
     # ------------------------------------------------------------ a new customer's profile
     s, d = req("GET", "/me/profile", cust)
     p = d.get("profile", {})
-    check("a new customer has a DRAFT profile with a code, nothing filled, a list of what's missing",
-          s == 200 and p["status"] == "DRAFT" and p["profileCode"].startswith("HP") and p["name"] == "Bindhu"
-          and not p["isComplete"] and {"surname", "dateOfBirth", "photos", "termsAccepted"} <= set(p["missingFields"]), d)
+    check(
+        "a new customer has a DRAFT profile with a code, nothing filled, a list of what's missing",
+        s == 200
+        and p["status"] == "DRAFT"
+        and p["profileCode"].startswith("HP")
+        and p["name"] == "Bindhu"
+        and not p["isComplete"]
+        and {"surname", "dateOfBirth", "photos", "termsAccepted"} <= set(p["missingFields"]),
+        d,
+    )
     s, d = req("GET", "/me", cust)
     check("GET /me shows the short profile summary", s == 200 and d["profile"]["status"] == "DRAFT", d)
 
@@ -90,8 +118,11 @@ def main() -> int:
     s, d = req("PATCH", "/me/profile", cust, json={"dateOfBirth": "2015-01-01"})
     check("under 18 is refused (400)", s == 400 and "18" in str(d), d)
     s, d = req("PATCH", "/me/profile", cust, json={"heightCm": 300, "religion": "XYZ"})
-    check("height 300 cm and an unknown religion are refused, both listed (400)",
-          s == 400 and len(d["error"]["details"]) == 2, d)
+    check(
+        "height 300 cm and an unknown religion are refused, both listed (400)",
+        s == 400 and len(d["error"]["details"]) == 2,
+        d,
+    )
     s, d = req("PATCH", "/me/profile", cust, json={"name": "   "})
     check("a blank name is refused (400)", s == 400, d)
 
@@ -99,13 +130,19 @@ def main() -> int:
     check("part of the form can be saved (spaces trimmed)", s == 200 and d["profile"]["surname"] == "Ginna", d)
 
     s, d = req("POST", "/me/profile/submit", cust)
-    check("submitting a half-filled profile is refused and lists what's missing (400)",
-          s == 400 and len(d["error"]["details"]) > 10 and d["error"]["details"][0]["message"] == "Required", d)
+    check(
+        "submitting a half-filled profile is refused and lists what's missing (400)",
+        s == 400 and len(d["error"]["details"]) > 10 and d["error"]["details"][0]["message"] == "Required",
+        d,
+    )
 
     s, d = req("PATCH", "/me/profile", cust, json={**FULL, "contactPhone": cust_phone})
     p = d["profile"]
-    check("the whole form saves; only photos and Terms are still missing",
-          s == 200 and sorted(p["missingFields"]) == ["photos", "termsAccepted"] and p["timeOfBirth"] == "06:45:00", p)
+    check(
+        "the whole form saves; only photos and Terms are still missing",
+        s == 200 and sorted(p["missingFields"]) == ["photos", "termsAccepted"] and p["timeOfBirth"] == "06:45:00",
+        p,
+    )
 
     # ------------------------------------------------------------ photos
     s, d = upload("/me/profile/photos", cust, b"this is not a photo", "notes.txt", "text/plain")
@@ -115,7 +152,11 @@ def main() -> int:
     photo_bytes = PNG + os.urandom(2000)
     s, d = upload("/me/profile/photos", cust, photo_bytes)
     photo = d["profile"]["photos"][0] if s == 201 else {}
-    check("a real photo is added as photo 1", s == 201 and photo.get("position") == 1 and photo.get("contentType") == "image/png", d)
+    check(
+        "a real photo is added as photo 1",
+        s == 201 and photo.get("position") == 1 and photo.get("contentType") == "image/png",
+        d,
+    )
 
     s, r = req("GET", photo["url"].replace("/api/v1", ""), cust)
     check("the owner can see their photo (the exact bytes come back)", s == 200 and r.content == photo_bytes, s)
@@ -136,19 +177,39 @@ def main() -> int:
 
     # ------------------------------------------------------------ Admin review
     s, d = req("GET", "/admin/profiles", admin, params={"status": "SUBMITTED", "q": d["profile"]["profileCode"]})
-    check("Admin finds it among SUBMITTED profiles by its code", s == 200 and d["total"] == 1 and d["data"][0]["photoCount"] == 1, d)
+    check(
+        "Admin finds it among SUBMITTED profiles by its code",
+        s == 200 and d["total"] == 1 and d["data"][0]["photoCount"] == 1,
+        d,
+    )
     s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "REJECTED"})
     check("rejecting without a reason is refused (400)", s == 400, d)
-    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "REJECTED", "note": "Please add a clear face photo"})
+    s, d = req(
+        "POST",
+        f"/admin/profiles/{pid}/status",
+        admin,
+        json={"status": "REJECTED", "note": "Please add a clear face photo"},
+    )
     check("Admin rejects with a reason", s == 200 and d["profile"]["status"] == "REJECTED", d)
     s, d = req("GET", "/me/profile", cust)
-    check("the customer sees REJECTED and why", d["profile"]["status"] == "REJECTED"
-          and d["profile"]["statusNote"] == "Please add a clear face photo", d)
+    check(
+        "the customer sees REJECTED and why",
+        d["profile"]["status"] == "REJECTED" and d["profile"]["statusNote"] == "Please add a clear face photo",
+        d,
+    )
     req("POST", "/me/profile/submit", cust)
     s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
-    check("after submitting again, Admin approves", s == 200 and d["profile"]["status"] == "APPROVED" and d["profile"]["approvedAt"], d)
+    check(
+        "after submitting again, Admin approves",
+        s == 200 and d["profile"]["status"] == "APPROVED" and d["profile"]["approvedAt"],
+        d,
+    )
     s, d = req("PATCH", "/me/profile", cust, json={"professsion": "ignored"} | {"profession": "Senior Engineer"})
-    check("editing an approved profile sends it back to Admin (SUBMITTED)", s == 200 and d["profile"]["status"] == "SUBMITTED", d)
+    check(
+        "editing an approved profile sends it back to Admin (SUBMITTED)",
+        s == 200 and d["profile"]["status"] == "SUBMITTED",
+        d,
+    )
 
     # ------------------------------------------------------------ at most 5 photos
     for _ in range(4):
@@ -157,25 +218,37 @@ def main() -> int:
     s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
     check("a 6th photo is refused (409)", s == 409, d)
     s, d = req("DELETE", f"/me/profile/photos/{photo['id']}", cust)
-    check("deleting photo 1: the others move up to positions 1-4",
-          s == 200 and [ph["position"] for ph in d["profile"]["photos"]] == [1, 2, 3, 4], d)
+    check(
+        "deleting photo 1: the others move up to positions 1-4",
+        s == 200 and [ph["position"] for ph in d["profile"]["photos"]] == [1, 2, 3, 4],
+        d,
+    )
 
     # ------------------------------------------------------------ Direct Upload + linking
     s, d = req("POST", "/admin/profiles", admin, json={"name": "Only A Name"})
-    check("Direct Upload with empty required fields is refused, listing them (400)",
-          s == 400 and len(d["error"]["details"]) > 20, d)
+    check(
+        "Direct Upload with empty required fields is refused, listing them (400)",
+        s == 400 and len(d["error"]["details"]) > 20,
+        d,
+    )
     future_phone = phone()
     s, d = req("POST", "/admin/profiles", admin, json={**FULL, "name": "Kavya", "contactPhone": future_phone})
     ap = d.get("profile", {})
-    check("Admin creates a complete profile: APPROVED at once, no login yet",
-          s == 201 and ap["status"] == "APPROVED" and ap["source"] == "ADMIN" and ap["userId"] is None, d)
+    check(
+        "Admin creates a complete profile: APPROVED at once, no login yet",
+        s == 201 and ap["status"] == "APPROVED" and ap["source"] == "ADMIN" and ap["userId"] is None,
+        d,
+    )
     s, d = upload(f"/admin/profiles/{ap['id']}/photos", admin, PNG + os.urandom(800))
     check("Admin adds a photo to it", s == 201 and len(d["profile"]["photos"]) == 1, d)
 
     kavya, _ = signup("CUSTOMER", "Kavya R", future_phone)
     s, d = req("GET", "/me/profile", kavya)
-    check("when Kavya signs up with that phone, the Admin-made profile becomes hers (same code, approved)",
-          s == 200 and d["profile"]["profileCode"] == ap["profileCode"] and d["profile"]["status"] == "APPROVED", d)
+    check(
+        "when Kavya signs up with that phone, the Admin-made profile becomes hers (same code, approved)",
+        s == 200 and d["profile"]["profileCode"] == ap["profileCode"] and d["profile"]["status"] == "APPROVED",
+        d,
+    )
 
     s, d = req("POST", "/admin/profiles", admin, json={**FULL, "contactPhone": future_phone})
     check("Direct Upload for someone who already has an account + profile is refused (409)", s == 409, d)

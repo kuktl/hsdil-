@@ -1,7 +1,6 @@
-"""Creates the first Admin account from the SEED_ADMIN_* values in .env.
+"""Create the first admin account from SEED_ADMIN_* in .env. Idempotent.
 
-Run once after the first migration:   python -m scripts.seed_admin
-Safe to run again: it does nothing if the account already exists.
+python -m scripts.seed_admin
 """
 
 import os

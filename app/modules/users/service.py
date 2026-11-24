@@ -1,5 +1,3 @@
-"""Creating and finding user accounts."""
-
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -12,24 +10,33 @@ from app.utils import is_duplicate_error
 
 
 def create_user(
-    db: Session, *, role: str, name: str, phone: str, password: str | None = None,
-    email: str | None = None, created_by_id: int | None = None,
+    db: Session,
+    *,
+    role: str,
+    name: str,
+    phone: str,
+    password: str | None = None,
+    email: str | None = None,
+    created_by_id: int | None = None,
 ) -> User:
-    """Creates a user plus whatever goes with their role, all in one transaction.
-    password: only for Admins; Customers and Mediators log in with OTP and have none.
+    """Create a user with a wallet (mediator) or profile (customer) in one transaction.
 
-      Mediator -> also gets an empty wallet
-      Customer -> also gets a profile row
-    If any step fails, nothing is saved.
+    Only admins have a password; customers and mediators log in with OTP.
     """
     if db.scalar(select(User.id).where(User.phone == phone)):
         raise conflict("An account with this phone number already exists")
 
-    user = User(role=role, name=name, phone=phone, email=email,
-                password_hash=hash_password(password) if password else None, created_by_id=created_by_id)
+    user = User(
+        role=role,
+        name=name,
+        phone=phone,
+        email=email,
+        password_hash=hash_password(password) if password else None,
+        created_by_id=created_by_id,
+    )
     try:
         db.add(user)
-        db.flush()  # sends the INSERT so user.id is known
+        db.flush()
         if role == "MEDIATOR":
             db.add(Wallet(user_id=user.id))
         elif role == "CUSTOMER":
@@ -37,12 +44,10 @@ def create_user(
         db.commit()
     except IntegrityError as e:
         db.rollback()
-        # Two sign-ups with the same phone at the same moment: the database's
-        # unique index catches the second one.
-        if is_duplicate_error(e):
-            raise conflict("An account with this phone number or email already exists")
+        if is_duplicate_error(e):  # concurrent sign-up with the same phone or email
+            raise conflict("An account with this phone number or email already exists") from None
         raise
-    db.refresh(user)  # reload created_at etc. from the database
+    db.refresh(user)
     return user
 
 

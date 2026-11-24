@@ -1,4 +1,4 @@
-"""The real work behind coupons: batches, cards, printing, assigning, dispatch, delivery, claims."""
+"""Scratch cards: batches, generation, printing, assignment, dispatch, delivery and claims."""
 
 import csv
 import io
@@ -25,11 +25,9 @@ def _is_expired(expires_at: datetime) -> bool:
 
 
 def _count_if(condition):
-    """SQL: how many rows match this condition (0 if none)."""
     return func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
 
 
-# How many coupons are in each status. Used by the admin batch screens.
 _STATUS_COUNTS = [
     func.count(Coupon.id).label("total"),
     _count_if(Coupon.status == "CREATED").label("created"),
@@ -46,18 +44,22 @@ def _counts(row) -> dict:
 
 def _batch_dict(batch: CouponBatch, counts: dict) -> dict:
     return {
-        "id": batch.id, "name": batch.name, "value": batch.value, "price": batch.price,
-        "discount_pct": batch.discount_pct, "expires_at": batch.expires_at,
-        "created_by_id": batch.created_by_id, "created_at": batch.created_at,
-        "expired": _is_expired(batch.expires_at), "counts": counts,
+        "id": batch.id,
+        "name": batch.name,
+        "value": batch.value,
+        "price": batch.price,
+        "discount_pct": batch.discount_pct,
+        "expires_at": batch.expires_at,
+        "created_by_id": batch.created_by_id,
+        "created_at": batch.created_at,
+        "expired": _is_expired(batch.expires_at),
+        "counts": counts,
         "card_numbers": f"{card_no(batch.id, 1)} to {card_no(batch.id, counts['total'])}" if counts["total"] else None,
-        "export_count": batch.export_count, "last_exported_at": batch.last_exported_at, "printed_at": batch.printed_at,
+        "export_count": batch.export_count,
+        "last_exported_at": batch.last_exported_at,
+        "printed_at": batch.printed_at,
     }
 
-
-# ===========================================================================
-# Card numbers: printed on the front of each card, e.g. B12-00047 = batch 12, card 47
-# ===========================================================================
 
 def card_no(batch_id: int, n: int) -> str:
     return f"B{batch_id}-{n:05d}"
@@ -75,17 +77,22 @@ def normalise_card_no(value: str) -> str:
     return card_no(*parse_card_no(value))
 
 
-# ===========================================================================
-# Batches (Admin)
-# ===========================================================================
-
 def create_batch(db: Session, data: CreateBatchIn, admin_id: int) -> dict:
-    batch = CouponBatch(name=data.name, value=data.value, price=data.price,
-                        discount_pct=data.discount_pct, expires_at=data.expires_at, created_by_id=admin_id)
+    batch = CouponBatch(
+        name=data.name,
+        value=data.value,
+        price=data.price,
+        discount_pct=data.discount_pct,
+        expires_at=data.expires_at,
+        created_by_id=admin_id,
+    )
     db.add(batch)
     db.commit()
-    log.success("COUPONS", f'Batch #{batch.id} "{data.name}" created by admin #{admin_id}: value ₹{data.value}, '
-                           f"price ₹{data.price}, {data.discount_pct}% off, expires {data.expires_at:%Y-%m-%d}")
+    log.success(
+        "COUPONS",
+        f'Batch #{batch.id} "{data.name}" created by admin #{admin_id}: value ₹{data.value}, '
+        f"price ₹{data.price}, {data.discount_pct}% off, expires {data.expires_at:%Y-%m-%d}",
+    )
     return get_batch(db, batch.id)
 
 
@@ -103,45 +110,51 @@ def list_batches(db: Session, limit: int, offset: int) -> tuple[list[dict], int]
         .outerjoin(Coupon, Coupon.batch_id == CouponBatch.id)
         .group_by(CouponBatch.id)
         .order_by(CouponBatch.created_at.desc(), CouponBatch.id.desc())
-        .limit(limit).offset(offset)
+        .limit(limit)
+        .offset(offset)
     ).all()
     total = db.scalar(select(func.count()).select_from(CouponBatch)) or 0
     return [_batch_dict(r[0], _counts(r._mapping)) for r in rows], total
 
 
 def generate_coupons(db: Session, batch_id: int, count: int) -> dict:
-    """Creates "count" new cards in a batch: each gets the next card number (printed on
-    the front) and a random secret code (under the scratch layer). All or nothing: if
-    anything fails, no cards are saved."""
+    """Add `count` cards with sequential card numbers and random codes, atomically."""
     if get_batch(db, batch_id)["expired"]:
         raise bad_request("This batch has expired. Create a new batch instead.")
 
-    CHUNK = 500  # insert in groups so one SQL statement doesn't get huge
+    chunk = 500
     try:
-        # Lock the batch so two "generate" requests can't hand out the same card numbers.
+        # Lock the batch so concurrent requests can't allocate the same card numbers.
         db.execute(select(CouponBatch.id).where(CouponBatch.id == batch_id).with_for_update())
         next_n = (db.scalar(select(func.count()).select_from(Coupon).where(Coupon.batch_id == batch_id)) or 0) + 1
         if next_n + count - 1 > 99_999:
             raise bad_request("A batch can hold at most 99,999 cards. Create a new batch.")
         done = 0
         while done < count:
-            size = min(CHUNK, count - done)
+            size = min(chunk, count - done)
             numbers = [card_no(batch_id, next_n + done + i) for i in range(size)]
-            # A clash with an existing code is astronomically unlikely, but if the
-            # unique index ever rejects one, we simply make fresh codes and retry.
+            # Retry with fresh codes in the unlikely event of a collision.
             for attempt in range(1, 6):
                 codes: set[str] = set()
                 while len(codes) < size:
                     codes.add(generate_coupon_code())
                 try:
-                    with db.begin_nested():  # a "savepoint": a retry undoes only this chunk
-                        db.execute(insert(Coupon), [{"batch_id": batch_id, "card_no": no, "code": code}
-                                                    for no, code in zip(numbers, codes)])
+                    with db.begin_nested():
+                        db.execute(
+                            insert(Coupon),
+                            [
+                                {"batch_id": batch_id, "card_no": no, "code": code}
+                                for no, code in zip(numbers, codes, strict=False)
+                            ],
+                        )
                     break
                 except IntegrityError as e:
                     if not is_duplicate_error(e) or attempt == 5:
                         raise
-                    log.warn("COUPONS", f"Random code clashed with an existing one (very rare). Retrying, attempt {attempt + 1}")
+                    log.warn(
+                        "COUPONS",
+                        f"Random code clashed with an existing one (very rare). Retrying, attempt {attempt + 1}",
+                    )
             done += size
         db.commit()
     except Exception:
@@ -150,25 +163,23 @@ def generate_coupons(db: Session, batch_id: int, count: int) -> dict:
 
     result = get_batch(db, batch_id)
     c = result["counts"]
-    log.success("COUPONS", f"Generated {count} new cards in batch #{batch_id} "
-                           f"({card_no(batch_id, next_n)} to {card_no(batch_id, next_n + count - 1)}). "
-                           f"Batch now has {c['total']} cards ({c['created']} unassigned)")
+    log.success(
+        "COUPONS",
+        f"Generated {count} new cards in batch #{batch_id} "
+        f"({card_no(batch_id, next_n)} to {card_no(batch_id, next_n + count - 1)}). "
+        f"Batch now has {c['total']} cards ({c['created']} unassigned)",
+    )
     return result
 
 
-# ===========================================================================
-# Printing (Admin)
-# ===========================================================================
-
 def print_file(db: Session, admin_id: int, batch_id: int) -> tuple[str, str]:
-    """The file for the printing company: one row per card with its card number (front)
-    and secret code (under the scratch layer). Every download is counted and logged,
-    because this file holds every secret code of the batch."""
+    """CSV of card numbers and codes for the printer. Downloads are counted and logged."""
     batch = db.get(CouponBatch, batch_id)
     if batch is None:
         raise not_found("Batch not found")
-    rows = db.execute(select(Coupon.card_no, Coupon.code).where(Coupon.batch_id == batch_id)
-                      .order_by(Coupon.card_no)).all()
+    rows = db.execute(
+        select(Coupon.card_no, Coupon.code).where(Coupon.batch_id == batch_id).order_by(Coupon.card_no)
+    ).all()
     if not rows:
         raise bad_request("This batch has no cards yet. Generate them first.")
 
@@ -182,8 +193,11 @@ def print_file(db: Session, admin_id: int, batch_id: int) -> tuple[str, str]:
     batch.export_count += 1
     batch.last_exported_at, batch.last_exported_by_id = utcnow(), admin_id
     db.commit()
-    log.warn("COUPONS", f"Admin #{admin_id} downloaded the print file of batch #{batch_id} ({len(rows)} cards, "
-                        f"with secret codes). Download #{batch.export_count} of this batch")
+    log.warn(
+        "COUPONS",
+        f"Admin #{admin_id} downloaded the print file of batch #{batch_id} ({len(rows)} cards, "
+        f"with secret codes). Download #{batch.export_count} of this batch",
+    )
     return f"haldi-batch-{batch_id}-print-file.csv", out.getvalue()
 
 
@@ -200,10 +214,6 @@ def mark_printed(db: Session, admin_id: int, batch_id: int) -> dict:
     return get_batch(db, batch_id)
 
 
-# ===========================================================================
-# Assigning coupons to a Mediator
-# ===========================================================================
-
 def _range_numbers(batch_id: int, from_card: str, to_card: str) -> list[str]:
     (b1, n1), (b2, n2) = parse_card_no(from_card), parse_card_no(to_card)
     if b1 != batch_id or b2 != batch_id:
@@ -215,47 +225,65 @@ def _range_numbers(batch_id: int, from_card: str, to_card: str) -> list[str]:
     return [card_no(batch_id, n) for n in range(n1, n2 + 1)]
 
 
-def assign_coupons_tx(db: Session, batch_id: int, mediator_id: int, count: int | None = None,
-                      from_card: str | None = None, to_card: str | None = None) -> list[str]:
-    """Gives cards of a batch to a mediator, either the exact physical pack
-    (from_card..to_card, e.g. B12-00001 to B12-00050) or simply the next "count"
-    unassigned cards. Returns the card numbers. Does NOT commit: the caller commits.
+def assign_coupons_tx(
+    db: Session,
+    batch_id: int,
+    mediator_id: int,
+    count: int | None = None,
+    from_card: str | None = None,
+    to_card: str | None = None,
+) -> list[str]:
+    """Assign a card range or the next `count` cards to a mediator; returns the card numbers.
 
-    The rows are locked (SELECT ... FOR UPDATE), so two assignments running at the
-    same moment can never hand the same card to two mediators.
+    Rows are locked FOR UPDATE. The caller commits.
     """
     if from_card is not None:
         wanted = _range_numbers(batch_id, from_card, to_card)
-        rows = db.execute(select(Coupon.id, Coupon.card_no, Coupon.status)
-                          .where(Coupon.batch_id == batch_id, Coupon.card_no.in_(wanted))
-                          .order_by(Coupon.card_no).with_for_update()).all()
+        rows = db.execute(
+            select(Coupon.id, Coupon.card_no, Coupon.status)
+            .where(Coupon.batch_id == batch_id, Coupon.card_no.in_(wanted))
+            .order_by(Coupon.card_no)
+            .with_for_update()
+        ).all()
         found = {r.card_no for r in rows}
         missing = [n for n in wanted if n not in found]
         if missing:
             raise conflict(f"{len(missing)} of these cards don't exist yet (first: {missing[0]}). Generate more first.")
         taken = [r.card_no for r in rows if r.status != "CREATED"]
         if taken:
-            raise conflict(f"{len(taken)} of these cards were already given out (first: {taken[0]}). "
-                           "Check the pack's card numbers.")
+            raise conflict(
+                f"{len(taken)} of these cards were already given out (first: {taken[0]}). "
+                "Check the pack's card numbers."
+            )
         ids, numbers = [r.id for r in rows], [r.card_no for r in rows]
     else:
-        rows = db.execute(select(Coupon.id, Coupon.card_no)
-                          .where(Coupon.batch_id == batch_id, Coupon.status == "CREATED")
-                          .order_by(Coupon.card_no).limit(count).with_for_update()).all()
+        rows = db.execute(
+            select(Coupon.id, Coupon.card_no)
+            .where(Coupon.batch_id == batch_id, Coupon.status == "CREATED")
+            .order_by(Coupon.card_no)
+            .limit(count)
+            .with_for_update()
+        ).all()
         if len(rows) < count:
             raise conflict(f"Only {len(rows)} unassigned cards left in this batch. Generate more first.")
         ids, numbers = [r.id for r in rows], [r.card_no for r in rows]
 
     db.execute(
-        update(Coupon).where(Coupon.id.in_(ids))
+        update(Coupon)
+        .where(Coupon.id.in_(ids))
         .values(status="ASSIGNED", mediator_id=mediator_id, assigned_at=utcnow())
     )
     return numbers
 
 
-def assign_to_mediator(db: Session, batch_id: int, mediator_id: int, count: int | None = None,
-                       from_card: str | None = None, to_card: str | None = None) -> dict:
-    """Admin hands a pack of printed cards to a mediator and records exactly which ones."""
+def assign_to_mediator(
+    db: Session,
+    batch_id: int,
+    mediator_id: int,
+    count: int | None = None,
+    from_card: str | None = None,
+    to_card: str | None = None,
+) -> dict:
     if get_batch(db, batch_id)["expired"]:
         raise bad_request("This batch has expired")
 
@@ -278,28 +306,39 @@ def assign_to_mediator(db: Session, batch_id: int, mediator_id: int, count: int 
         raise
 
     after = get_batch(db, batch_id)
-    log.success("COUPONS", f"Gave {len(numbers)} cards ({numbers[0]} to {numbers[-1]}) to mediator {mediator.name} "
-                           f"(user #{mediator_id}). {after['counts']['created']} left unassigned in batch #{batch_id}")
+    log.success(
+        "COUPONS",
+        f"Gave {len(numbers)} cards ({numbers[0]} to {numbers[-1]}) to mediator {mediator.name} "
+        f"(user #{mediator_id}). {after['counts']['created']} left unassigned in batch #{batch_id}",
+    )
     return {"assigned": len(numbers), "first_card": numbers[0], "last_card": numbers[-1], "batch": after}
 
 
-# ===========================================================================
-# Listing coupons
-# ===========================================================================
-
-# Columns shown in every coupon list, with the batch details the app needs.
 _COUPON_COLUMNS = [
-    Coupon.id, Coupon.card_no, Coupon.code, Coupon.status, Coupon.batch_id,
-    CouponBatch.name.label("batch_name"), CouponBatch.value, CouponBatch.discount_pct, CouponBatch.expires_at,
-    Coupon.mediator_id, Coupon.customer_id,
-    Coupon.delivery_name, Coupon.delivery_phone, Coupon.delivery_address,
-    Coupon.assigned_at, Coupon.dispatched_at, Coupon.delivered_at, Coupon.claimed_at, Coupon.created_at,
+    Coupon.id,
+    Coupon.card_no,
+    Coupon.code,
+    Coupon.status,
+    Coupon.batch_id,
+    CouponBatch.name.label("batch_name"),
+    CouponBatch.value,
+    CouponBatch.discount_pct,
+    CouponBatch.expires_at,
+    Coupon.mediator_id,
+    Coupon.customer_id,
+    Coupon.delivery_name,
+    Coupon.delivery_phone,
+    Coupon.delivery_address,
+    Coupon.assigned_at,
+    Coupon.dispatched_at,
+    Coupon.delivered_at,
+    Coupon.claimed_at,
+    Coupon.created_at,
 ]
 
 
 def _with_expired(row, hide_code: bool = False) -> dict:
-    """Adds "expired" (a claimed card is never shown as expired). hide_code removes the
-    secret code: mediators must never see it, only the card number."""
+    """Add the `expired` flag; with hide_code, blank the code (mediator views)."""
     c = dict(row)
     c["expired"] = c["status"] != "CLAIMED" and _is_expired(c["expires_at"])
     if hide_code:
@@ -307,16 +346,23 @@ def _with_expired(row, hide_code: bool = False) -> dict:
     return c
 
 
-def _page(db: Session, query: Select, limit: int, offset: int,
-          hide_code: bool = False) -> tuple[list[dict], int]:
+def _page(db: Session, query: Select, limit: int, offset: int, hide_code: bool = False) -> tuple[list[dict], int]:
     rows = db.execute(query.order_by(Coupon.id.desc()).limit(limit).offset(offset)).mappings().all()
     total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
     return [_with_expired(r, hide_code) for r in rows], total
 
 
-def list_coupons(db: Session, *, status: str | None, batch_id: int | None, mediator_id: int | None,
-                 code: str | None, limit: int, offset: int, card: str | None = None) -> tuple[list[dict], int]:
-    """Admin search over all cards (Admins see the secret codes)."""
+def list_coupons(
+    db: Session,
+    *,
+    status: str | None,
+    batch_id: int | None,
+    mediator_id: int | None,
+    code: str | None,
+    limit: int,
+    offset: int,
+    card: str | None = None,
+) -> tuple[list[dict], int]:
     conditions = []
     if card:
         conditions.append(Coupon.card_no == normalise_card_no(card))
@@ -338,14 +384,10 @@ def list_coupons(db: Session, *, status: str | None, batch_id: int | None, media
     return _page(db, query, limit, offset)
 
 
-# ===========================================================================
-# Mediator: their coupons, dispatch, delivery
-# ===========================================================================
-
-def list_mediator_coupons(db: Session, mediator_id: int, status: str | None,
-                          limit: int, offset: int, card: str | None = None) -> tuple[list[dict], int]:
-    """The mediator's own cards (secret codes hidden). "AVAILABLE" = in hand and not
-    expired: what the "dispatch" screen offers. card = look up one card number."""
+def list_mediator_coupons(
+    db: Session, mediator_id: int, status: str | None, limit: int, offset: int, card: str | None = None
+) -> tuple[list[dict], int]:
+    """A mediator's cards, codes hidden. AVAILABLE means assigned and not expired."""
     conditions = [Coupon.mediator_id == mediator_id]
     if card:
         conditions.append(Coupon.card_no == normalise_card_no(card))
@@ -359,61 +401,73 @@ def list_mediator_coupons(db: Session, mediator_id: int, status: str | None,
 
 
 def mediator_summary(db: Session, mediator_id: int) -> dict:
-    """Numbers for the mediator's home screen."""
     not_expired = CouponBatch.expires_at > utcnow()
-    row = db.execute(
-        select(
-            _count_if(and_(Coupon.status == "ASSIGNED", not_expired)).label("available"),
-            _count_if(and_(Coupon.status == "DISPATCHED", not_expired)).label("dispatched"),
-            _count_if(and_(Coupon.status == "DELIVERED", not_expired)).label("delivered"),
-            _count_if(Coupon.status == "CLAIMED").label("claimed"),
-            _count_if(and_(Coupon.status.in_(["ASSIGNED", "DISPATCHED", "DELIVERED"]), ~not_expired)).label("expired"),
+    row = (
+        db.execute(
+            select(
+                _count_if(and_(Coupon.status == "ASSIGNED", not_expired)).label("available"),
+                _count_if(and_(Coupon.status == "DISPATCHED", not_expired)).label("dispatched"),
+                _count_if(and_(Coupon.status == "DELIVERED", not_expired)).label("delivered"),
+                _count_if(Coupon.status == "CLAIMED").label("claimed"),
+                _count_if(and_(Coupon.status.in_(["ASSIGNED", "DISPATCHED", "DELIVERED"]), ~not_expired)).label(
+                    "expired"
+                ),
+            )
+            .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
+            .where(Coupon.mediator_id == mediator_id)
         )
-        .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
-        .where(Coupon.mediator_id == mediator_id)
-    ).mappings().one()
+        .mappings()
+        .one()
+    )
     return {k: int(v) for k, v in row.items()}
 
 
 def _lock_mediator_coupon(db: Session, mediator_id: int, card: str) -> dict:
-    row = db.execute(
-        select(*_COUPON_COLUMNS)
-        .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
-        .where(Coupon.card_no == normalise_card_no(card), Coupon.mediator_id == mediator_id)
-        .with_for_update(of=Coupon)  # lock this coupon until we're done
-    ).mappings().first()
-    # Same message whether the coupon doesn't exist or belongs to someone else,
-    # so mediators can't probe other mediators' coupons.
+    row = (
+        db.execute(
+            select(*_COUPON_COLUMNS)
+            .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
+            .where(Coupon.card_no == normalise_card_no(card), Coupon.mediator_id == mediator_id)
+            .with_for_update(of=Coupon)
+        )
+        .mappings()
+        .first()
+    )
+    # Same error for missing and foreign cards, so other mediators' cards can't be probed.
     if row is None:
         raise not_found("Card not found among your cards. Check the card number.")
     return dict(row)
 
 
-def dispatch_coupon(db: Session, mediator_id: int, card: str,
-                    name: str, phone: str, address: str) -> dict:
-    """The mediator sends a physical scratch card to a customer: ASSIGNED -> DISPATCHED.
-
-    Safe to repeat (the app may retry when the network drops): the same coupon to the
-    same phone again just returns the earlier result.
-    """
+def dispatch_coupon(db: Session, mediator_id: int, card: str, name: str, phone: str, address: str) -> dict:
+    """ASSIGNED -> DISPATCHED. Repeating with the same phone returns the earlier result."""
     try:
         coupon = _lock_mediator_coupon(db, mediator_id, card)
         if coupon["status"] in ("DISPATCHED", "DELIVERED", "CLAIMED"):
             if coupon["delivery_phone"] != phone:
                 raise conflict("This card was already sent to another customer")
-            log.info("COUPONS", f"Card {coupon['card_no']} dispatch repeated (same phone), returning the earlier result")
+            log.info(
+                "COUPONS", f"Card {coupon['card_no']} dispatch repeated (same phone), returning the earlier result"
+            )
         else:
             if coupon["status"] != "ASSIGNED":
                 raise conflict("This coupon can't be dispatched")
             if _is_expired(coupon["expires_at"]):
                 raise bad_request("This coupon has expired")
             now = utcnow()
-            values = dict(status="DISPATCHED", delivery_name=name, delivery_phone=phone,
-                          delivery_address=address, dispatched_at=now)
+            values = {
+                "status": "DISPATCHED",
+                "delivery_name": name,
+                "delivery_phone": phone,
+                "delivery_address": address,
+                "dispatched_at": now,
+            }
             db.execute(update(Coupon).where(Coupon.id == coupon["id"]).values(**values))
             coupon.update(values)
-            log.success("COUPONS", f"Mediator #{mediator_id} dispatched card {coupon['card_no']} "
-                                   f"to {name} ({mask_phone(phone)})")
+            log.success(
+                "COUPONS",
+                f"Mediator #{mediator_id} dispatched card {coupon['card_no']} to {name} ({mask_phone(phone)})",
+            )
         db.commit()
     except Exception:
         db.rollback()
@@ -422,8 +476,7 @@ def dispatch_coupon(db: Session, mediator_id: int, card: str,
 
 
 def mark_delivered(db: Session, mediator_id: int, card: str) -> dict:
-    """The customer confirmed they received the card: DISPATCHED -> DELIVERED.
-    Only now can the customer claim it. Safe to repeat."""
+    """DISPATCHED -> DELIVERED, after the customer confirms receipt. Idempotent."""
     try:
         coupon = _lock_mediator_coupon(db, mediator_id, card)
         if coupon["status"] in ("DELIVERED", "CLAIMED"):
@@ -434,8 +487,11 @@ def mark_delivered(db: Session, mediator_id: int, card: str) -> dict:
             now = utcnow()
             db.execute(update(Coupon).where(Coupon.id == coupon["id"]).values(status="DELIVERED", delivered_at=now))
             coupon.update(status="DELIVERED", delivered_at=now)
-            log.success("COUPONS", f"Mediator #{mediator_id} confirmed card {coupon['card_no']} "
-                                   f"was delivered to {coupon['delivery_name']}")
+            log.success(
+                "COUPONS",
+                f"Mediator #{mediator_id} confirmed card {coupon['card_no']} "
+                f"was delivered to {coupon['delivery_name']}",
+            )
         db.commit()
     except Exception:
         db.rollback()
@@ -444,47 +500,46 @@ def mark_delivered(db: Session, mediator_id: int, card: str) -> dict:
 
 
 def _customer_message(c: dict) -> str:
-    """Ready-made text the mediator can send by WhatsApp/SMS with the physical card."""
     d = c["expires_at"].astimezone(IST)
     until = f"{d.day} {d:%b %Y}"
-    return (f"Your Haldi Matrimony scratch card ({c['discount_pct']}% off) is on its way! "
-            f"When it arrives, scratch it, open the Haldi Matrimony app and enter the code to claim your "
-            f"discount. Valid until {until}.")
+    return (
+        f"Your Haldi Matrimony scratch card ({c['discount_pct']}% off) is on its way! "
+        f"When it arrives, scratch it, open the Haldi Matrimony app and enter the code to claim your "
+        f"discount. Valid until {until}."
+    )
 
 
 def mediator_customers(db: Session, mediator_id: int, limit: int, offset: int) -> tuple[list[dict], int]:
-    """Everyone this mediator has sent cards to, one row per phone number."""
+    """One row per customer phone the mediator dispatched to."""
     where = and_(Coupon.mediator_id == mediator_id, Coupon.status.in_(["DISPATCHED", "DELIVERED", "CLAIMED"]))
-    rows = db.execute(
-        select(
-            Coupon.delivery_phone.label("phone"),
-            func.max(Coupon.delivery_name).label("name"),
-            func.count().label("coupons_sent"),
-            _count_if(Coupon.status.in_(["DELIVERED", "CLAIMED"])).label("coupons_delivered"),
-            _count_if(Coupon.status == "CLAIMED").label("coupons_claimed"),
-            func.max(Coupon.dispatched_at).label("last_dispatched_at"),
+    rows = (
+        db.execute(
+            select(
+                Coupon.delivery_phone.label("phone"),
+                func.max(Coupon.delivery_name).label("name"),
+                func.count().label("coupons_sent"),
+                _count_if(Coupon.status.in_(["DELIVERED", "CLAIMED"])).label("coupons_delivered"),
+                _count_if(Coupon.status == "CLAIMED").label("coupons_claimed"),
+                func.max(Coupon.dispatched_at).label("last_dispatched_at"),
+            )
+            .where(where)
+            .group_by(Coupon.delivery_phone)
+            .order_by(func.max(Coupon.dispatched_at).desc())
+            .limit(limit)
+            .offset(offset)
         )
-        .where(where)
-        .group_by(Coupon.delivery_phone)
-        .order_by(func.max(Coupon.dispatched_at).desc())
-        .limit(limit).offset(offset)
-    ).mappings().all()
+        .mappings()
+        .all()
+    )
     total = db.scalar(select(func.count(func.distinct(Coupon.delivery_phone))).where(where)) or 0
     data = [{**r, **{k: int(r[k]) for k in ("coupons_sent", "coupons_delivered", "coupons_claimed")}} for r in rows]
     return data, total
 
 
-# ===========================================================================
-# Customer: claiming a scratched card
-# ===========================================================================
-
 def claim_coupon(db: Session, customer_id: int, code: str) -> dict:
-    """The customer scratched the card and entered the code.
+    """DELIVERED -> CLAIMED, moving the card value from the mediator to the company wallet.
 
-    Only a DELIVERED coupon can be claimed. Claiming moves the coupon's value from the
-    mediator's wallet to the company wallet, in the same transaction as the coupon
-    becoming CLAIMED: both happen or neither. Never refused for lack of mediator money
-    (the mediator may go below 0 and owe the company).
+    Both changes share one transaction. The mediator wallet may go negative.
     """
     try:
         row = db.execute(
@@ -501,10 +556,14 @@ def claim_coupon(db: Session, customer_id: int, code: str) -> dict:
         if coupon.status == "CLAIMED":
             if coupon.customer_id != customer_id:
                 raise conflict("This scratch card has already been used")
-            log.info("COUPONS", f"Card {coupon.card_no} claim repeated by the same customer, returning the earlier result")
+            log.info(
+                "COUPONS", f"Card {coupon.card_no} claim repeated by the same customer, returning the earlier result"
+            )
         else:
             if coupon.status != "DELIVERED":
-                log.warn("COUPONS", f"Customer #{customer_id} tried to claim card {coupon.card_no}, which is {coupon.status}")
+                log.warn(
+                    "COUPONS", f"Customer #{customer_id} tried to claim card {coupon.card_no}, which is {coupon.status}"
+                )
                 raise conflict("This scratch card isn't active yet. Ask your mediator to confirm it was delivered.")
             if _is_expired(expires_at):
                 raise bad_request("This scratch card has expired")
@@ -512,27 +571,47 @@ def claim_coupon(db: Session, customer_id: int, code: str) -> dict:
             claim_transfer_tx(db, coupon.mediator_id, value, coupon.id, coupon.code)
             w = wallet_summary(db, coupon.mediator_id)
             extra = f" {w['message']}" if w["owes"] > 0 or w["shortfall"] > 0 else ""
-            notify(db, coupon.mediator_id, "CARD_CLAIMED", f"Card {coupon.card_no} claimed",
-                   f"A customer claimed card {coupon.card_no}. ₹{value} moved from your wallet "
-                   f"(balance now ₹{w['balance']}).{extra}")
-            log.success("COUPONS", f"Customer #{customer_id} claimed card {coupon.card_no} ({discount_pct}% off). "
-                                   f"₹{value} moved from mediator #{coupon.mediator_id} to the company wallet")
+            notify(
+                db,
+                coupon.mediator_id,
+                "CARD_CLAIMED",
+                f"Card {coupon.card_no} claimed",
+                f"A customer claimed card {coupon.card_no}. ₹{value} moved from your wallet "
+                f"(balance now ₹{w['balance']}).{extra}",
+            )
+            log.success(
+                "COUPONS",
+                f"Customer #{customer_id} claimed card {coupon.card_no} ({discount_pct}% off). "
+                f"₹{value} moved from mediator #{coupon.mediator_id} to the company wallet",
+            )
         db.commit()
     except Exception:
         db.rollback()
         raise
-    claimed = {"id": coupon.id, "card_no": coupon.card_no, "code": coupon.code, "batch_name": batch_name,
-               "discount_pct": discount_pct, "claimed_at": coupon.claimed_at}
-    return {"coupon": claimed,
-            "message": f"Congratulations! You've unlocked {discount_pct}% off with Haldi Matrimony."}
+    claimed = {
+        "id": coupon.id,
+        "card_no": coupon.card_no,
+        "code": coupon.code,
+        "batch_name": batch_name,
+        "discount_pct": discount_pct,
+        "claimed_at": coupon.claimed_at,
+    }
+    return {"coupon": claimed, "message": f"Congratulations! You've unlocked {discount_pct}% off with Haldi Matrimony."}
 
 
 def customer_coupons(db: Session, customer_id: int, limit: int, offset: int) -> tuple[list[dict], int]:
-    """The coupons this customer has claimed, newest first."""
-    query = (select(Coupon.id, Coupon.card_no, Coupon.code, CouponBatch.name.label("batch_name"),
-                    CouponBatch.discount_pct, Coupon.claimed_at)
-             .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
-             .where(Coupon.customer_id == customer_id, Coupon.status == "CLAIMED"))
+    query = (
+        select(
+            Coupon.id,
+            Coupon.card_no,
+            Coupon.code,
+            CouponBatch.name.label("batch_name"),
+            CouponBatch.discount_pct,
+            Coupon.claimed_at,
+        )
+        .join(CouponBatch, CouponBatch.id == Coupon.batch_id)
+        .where(Coupon.customer_id == customer_id, Coupon.status == "CLAIMED")
+    )
     rows = db.execute(query.order_by(Coupon.claimed_at.desc()).limit(limit).offset(offset)).mappings().all()
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     return [dict(r) for r in rows], total

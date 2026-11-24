@@ -1,28 +1,21 @@
-"""Prints clear, coloured lines in the terminal, e.g.
+"""Console logging with timestamps (IST), levels and colours.
 
-    17:42:05  ✔ AUTH      Login successful: Haldi Admin (ADMIN, user #1)
-    17:42:05  → 200 POST /api/v1/auth/login  83 ms  [guest]
-
-Rules for anyone adding logs:
-  - NEVER log passwords, tokens or full request bodies.
-  - Say what happened in plain words, then the ids needed to look it up.
+Never log passwords, tokens, OTP codes or secret card codes; mask phone numbers.
 """
 
+import contextlib
 import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-# Windows terminals: make sure ✔ and ₹ print correctly, and turn on colours.
-try:
+with contextlib.suppress(Exception):
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
-except Exception:
-    pass
 if os.name == "nt":
-    os.system("")  # enables colour codes in the Windows console
+    os.system("")  # enable ANSI colours in the Windows console
 
 _USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-IST = timezone(timedelta(hours=5, minutes=30))  # India time, no daylight saving
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _paint(code: str):
@@ -45,15 +38,21 @@ def _write(level: str, area: str, message: str) -> None:
 
 
 def mask_phone(phone: str | None) -> str:
-    """Phone numbers are personal data: logs show only "98******10"."""
     return f"{phone[:2]}******{phone[-2:]}" if phone else "-"
 
 
 class _Log:
-    def info(self, area: str, message: str) -> None: _write("info", area, message)
-    def success(self, area: str, message: str) -> None: _write("success", area, message)
-    def warn(self, area: str, message: str) -> None: _write("warn", area, message)
-    def error(self, area: str, message: str) -> None: _write("error", area, message)
+    def info(self, area: str, message: str) -> None:
+        _write("info", area, message)
+
+    def success(self, area: str, message: str) -> None:
+        _write("success", area, message)
+
+    def warn(self, area: str, message: str) -> None:
+        _write("warn", area, message)
+
+    def error(self, area: str, message: str) -> None:
+        _write("error", area, message)
 
     def plain(self, message: str = "") -> None:
         print(message, flush=True)
