@@ -1,0 +1,23 @@
+# Web framework and server
+fastapi==0.116.1
+uvicorn==0.35.0
+
+# Database: SQLAlchemy talks to PostgreSQL (Supabase) through pg8000; Alembic manages table changes.
+# pg8000 is pure Python (no .dll files), so Windows security settings can't block it.
+sqlalchemy==2.0.44
+pg8000==1.31.5
+scramp==1.4.6        # pg8000's login helper; 1.5.0 breaks Supabase logins with pg8000 1.31.5
+alembic==1.17.0
+
+# Input checking and settings
+pydantic==2.12.3
+pydantic-settings==2.11.0
+email-validator==2.3.0
+python-multipart==0.0.20   # receiving photo uploads
+
+# Security: password hashing and login tokens
+bcrypt==5.0.0
+pyjwt==2.10.1
+
+# Used by the smoke test to call the API
+httpx==0.28.1
