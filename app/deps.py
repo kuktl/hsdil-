@@ -1,5 +1,3 @@
-"""Authentication and role-check dependencies."""
-
 from dataclasses import dataclass
 
 import jwt
@@ -22,7 +20,6 @@ def require_auth(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> CurrentUser:
-    # request.state.log_hint / .user are read by the request logger in app.main.
     if creds is None or creds.scheme.lower() != "bearer":
         request.state.log_hint = "Send the accessToken in the Authorization header (Bearer)."
         raise unauthorized("Missing access token")

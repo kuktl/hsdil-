@@ -1,9 +1,3 @@
-"""Razorpay orders and signature verification (PAYMENT_PROVIDER).
-
-With "fake", no request leaves the server: orders get local ids and signatures are
-computed with FAKE_SECRET, so the full flow can be exercised in development.
-"""
-
 import hashlib
 import hmac
 import secrets
@@ -50,7 +44,6 @@ def create_order(amount_paise: int, receipt: str) -> str:
 
 
 def signature_ok(order_id: str, payment_id: str, signature: str) -> bool:
-    """Checkout signature: HMAC-SHA256(key_secret, "order_id|payment_id")."""
     return hmac.compare_digest(_hmac(_key_secret(), f"{order_id}|{payment_id}".encode()), signature)
 
 

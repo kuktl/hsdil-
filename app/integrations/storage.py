@@ -1,5 +1,3 @@
-"""File storage for uploads, keyed by relative path. Local disk under UPLOAD_DIR."""
-
 from pathlib import Path
 
 from app.config import settings

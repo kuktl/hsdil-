@@ -19,10 +19,6 @@ def create_user(
     email: str | None = None,
     created_by_id: int | None = None,
 ) -> User:
-    """Create a user with a wallet (mediator) or profile (customer) in one transaction.
-
-    Only admins have a password; customers and mediators log in with OTP.
-    """
     if db.scalar(select(User.id).where(User.phone == phone)):
         raise conflict("An account with this phone number already exists")
 
@@ -44,7 +40,7 @@ def create_user(
         db.commit()
     except IntegrityError as e:
         db.rollback()
-        if is_duplicate_error(e):  # concurrent sign-up with the same phone or email
+        if is_duplicate_error(e):
             raise conflict("An account with this phone number or email already exists") from None
         raise
     db.refresh(user)

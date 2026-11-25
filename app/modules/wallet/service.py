@@ -1,13 +1,3 @@
-"""Mediator deposits and the company wallet.
-
-A mediator's balance is a deposit that should cover the value of the cards they hold.
-Money moves by deposit or top-up (in), claim (mediator -> company, may go negative)
-and withdrawal (spare money only). A mediator who owes receives no new cards.
-
-Every movement locks the wallet row, writes one ledger entry with the resulting balance
-and is idempotent per reference. Functions ending in _tx leave the commit to the caller.
-"""
-
 import secrets
 from decimal import Decimal
 
@@ -20,7 +10,6 @@ from app.models import Coupon, CouponBatch, User, Wallet, WalletTransaction, Wit
 from app.modules.notifications.service import notify, notify_admins
 
 ZERO = Decimal("0.00")
-# Cards a mediator's deposit must cover.
 HELD_STATUSES = ("ASSIGNED", "DISPATCHED", "DELIVERED")
 
 
@@ -63,7 +52,6 @@ def _move(
     if amount <= 0:
         raise ValueError("amount must be positive")
 
-    # Idempotency: the same reference never moves money twice.
     earlier = db.scalar(
         select(WalletTransaction).where(
             WalletTransaction.wallet_id == wallet.id, WalletTransaction.reference == reference
@@ -100,14 +88,12 @@ def credit_tx(db: Session, user_id: int, amount: Decimal, reference: str, note: 
 
 
 def debit_tx(db: Session, user_id: int, amount: Decimal, reference: str, note: str | None = None) -> WalletTransaction:
-    """Debit without going below zero (409 otherwise)."""
     return _move(db, _mediator_wallet(db, user_id, lock=True), "DEBIT", amount, reference, note)
 
 
 def claim_transfer_tx(
     db: Session, mediator_id: int, amount: Decimal, coupon_id: int, coupon_code: str
 ) -> tuple[WalletTransaction, WalletTransaction]:
-    """Move a claimed card's value to the company wallet. The mediator balance may go negative."""
     reference, note = f"claim:{coupon_id}", f"Coupon {coupon_code} claimed"
     out = _move(db, _mediator_wallet(db, mediator_id, lock=True), "DEBIT", amount, reference, note, allow_negative=True)
     into = _move(
@@ -117,7 +103,6 @@ def claim_transfer_tx(
 
 
 def record_deposit(db: Session, admin_id: int, mediator_id: int, amount: Decimal, note: str) -> dict:
-    """Record money a mediator paid outside the app (cash, UPI, bank transfer)."""
     mediator = get_mediator(db, mediator_id)
     reference = f"deposit:{secrets.token_hex(6)}"
     _move(
@@ -135,7 +120,6 @@ def record_deposit(db: Session, admin_id: int, mediator_id: int, amount: Decimal
 
 
 def _held_coupons(db: Session) -> Select:
-    """Per mediator: count and total value of unclaimed, unexpired cards."""
     return (
         select(
             Coupon.mediator_id.label("mediator_id"),
@@ -268,7 +252,6 @@ def admin_overview(db: Session) -> dict:
 
 
 def attention_list(db: Session, limit: int, offset: int) -> tuple[list[dict], int]:
-    """Mediators who owe or are short on deposit, largest gap first."""
     held = _held_coupons(db).subquery()
     required = func.coalesce(held.c.required, 0)
     query = (
@@ -292,7 +275,6 @@ def attention_list(db: Session, limit: int, offset: int) -> tuple[list[dict], in
 
 
 def request_withdrawal(db: Session, mediator_id: int, amount: Decimal, pay_to: str) -> Withdrawal:
-    """Hold spare money as a PENDING withdrawal until an admin pays or rejects it."""
     wallet = _mediator_wallet(db, mediator_id, lock=True)
     _, required = _required(db, mediator_id)
     spare = max(wallet.balance - required, ZERO)
@@ -318,7 +300,6 @@ def request_withdrawal(db: Session, mediator_id: int, amount: Decimal, pay_to: s
 
 
 def company_withdrawal(db: Session, admin_id: int, amount: Decimal, pay_to: str, note: str | None) -> Withdrawal:
-    """Withdraw company earnings; recorded as PAID immediately."""
     wallet = _company_wallet(db, lock=True)
     if amount > wallet.balance:
         raise conflict(f"The company wallet has ₹{wallet.balance}; can't withdraw ₹{amount}")
@@ -341,7 +322,6 @@ def company_withdrawal(db: Session, admin_id: int, amount: Decimal, pay_to: str,
 
 
 def decide_withdrawal(db: Session, admin_id: int, withdrawal_id: int, paid: bool, note: str) -> Withdrawal:
-    """Settle a pending withdrawal: PAID, or REJECTED with the amount refunded."""
     w = db.scalar(select(Withdrawal).where(Withdrawal.id == withdrawal_id).with_for_update())
     if w is None:
         raise not_found("Withdrawal not found")
@@ -410,7 +390,6 @@ def list_withdrawals(
 
 
 def send_reminders(db: Session, admin_id: int) -> int:
-    """Notify every mediator who owes or is short on deposit."""
     rows, _ = attention_list(db, limit=10_000, offset=0)
     for r in rows:
         if r["owes"] > 0:

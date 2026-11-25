@@ -31,7 +31,6 @@ def issue_session(db: Session, user: User) -> TokensOut:
 
 
 def login(db: Session, data: LoginIn) -> SessionOut:
-    """Password login (admins only)."""
     user = db.scalar(select(User).where(User.phone == data.phone))
     # Always verify a hash so unknown phones can't be detected by timing.
     has_password = user is not None and user.password_hash is not None
@@ -54,15 +53,11 @@ def login(db: Session, data: LoginIn) -> SessionOut:
 
 
 def refresh(db: Session, token: str) -> TokensOut:
-    """Rotate a refresh token.
-
-    Reuse of an already rotated token suggests theft, so every session of that user is revoked.
-    """
     row = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(token)))
     if row is None:
         raise unauthorized("Session not found. Please log in again.")
     if row.revoked_at is not None:
-        if row.revoked_reason in (None, "ROTATED"):  # NULL: revoked before reasons were recorded
+        if row.revoked_reason in (None, "ROTATED"):
             log.warn(
                 "AUTH",
                 f"An already-used session token was sent again for user #{row.user_id}. "
@@ -108,7 +103,6 @@ def logout(db: Session, token: str) -> None:
 
 
 def change_password(db: Session, user_id: int, current_password: str, new_password: str) -> TokensOut:
-    """Change the password, revoke all sessions and return new tokens for this device."""
     user = db.get(User, user_id)
     if user is None or user.status != "ACTIVE":
         raise forbidden("This account is not active")
@@ -128,7 +122,7 @@ def change_password(db: Session, user_id: int, current_password: str, new_passwo
         )
 
     user.password_hash = hash_password(new_password)
-    revoke_all_for_user(db, user.id, "PASSWORD_CHANGED")  # commits the new hash too
+    revoke_all_for_user(db, user.id, "PASSWORD_CHANGED")
     log.success("AUTH", f"Password changed for {user.name} ({user.role}, user #{user.id}); other sessions ended")
     return issue_session(db, user)
 

@@ -1,5 +1,3 @@
-"""API errors. Every error response has the shape {"error": {"code", "message", "details"?}}."""
-
 import traceback
 from typing import Any
 
@@ -13,8 +11,6 @@ from app.logger import log
 
 
 class AppError(Exception):
-    """An expected error with a message that is safe to show to users."""
-
     def __init__(self, status: int, code: str, message: str, details: Any = None):
         super().__init__(message)
         self.status, self.code, self.message, self.details = status, code, message, details
@@ -52,8 +48,6 @@ def _error_json(status: int, code: str, message: str, details: Any = None) -> JS
 
 
 def register_error_handlers(app: FastAPI) -> None:
-    # request.state.error_message is picked up by the request logger in app.main.
-
     @app.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError):
         fields = ""

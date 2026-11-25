@@ -74,7 +74,7 @@ def main() -> int:
     )
     admin = d["accessToken"]
 
-    # ------------------------------------------------------------ the landing website
+    # The landing website
     print("  -- Landing website --")
     web_phone = phone()
     s, d = req("POST", "/auth/otp/send", json={"phone": "+91" + web_phone})
@@ -119,7 +119,7 @@ def main() -> int:
     s, d = req("POST", "/leads", json={"type": "app_notify", "phone": "12345"})
     check("a wrong number on the website is refused (400)", s == 400, d)
 
-    # ------------------------------------------------------------ notifications
+    # Notifications
     print("  -- Notifications --")
     s, d = req("GET", "/me/notifications", admin, params={"unreadOnly": "true", "limit": 100})
     check(
@@ -135,7 +135,7 @@ def main() -> int:
     s, _ = req("POST", "/me/devices", med, json={"token": "fcm-test-token-" + med_phone, "platform": "android"})
     check("a phone registers for push notifications (204)", s == 204, s)
 
-    # ------------------------------------------------------------ online top-ups
+    # Online top-ups
     print("  -- Online wallet top-ups (Razorpay, fake mode) --")
     s, d = req("POST", "/mediator/wallet/topups", med, json={"amount": 50})
     check("a top-up under ₹100 is refused (400)", s == 400, d)
@@ -220,11 +220,11 @@ def main() -> int:
     s2, d2 = req("GET", "/me/notifications", med)
     check("'mark all as read' clears the badge", s == 200 and d["marked"] == 3 and d2["unread"] == 0, (d, d2))
 
-    # ------------------------------------------------------------ reminders
+    # Reminders
     s, d = req("POST", "/admin/wallets/reminders", admin)
     check("Admin sends deposit reminders to mediators who are short or owe", s == 200 and d["reminded"] >= 0, d)
 
-    # ------------------------------------------------------------ reports
+    # Reports
     print("  -- Reports and exports --")
     s, d = req("GET", "/admin/reports/overview", admin)
     check(

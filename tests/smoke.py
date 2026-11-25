@@ -60,8 +60,6 @@ def random_phone() -> str:
 
 
 def otp_login(phone: str, role: str | None = None, name: str | None = None) -> R:
-    """Logs in the way the app does: send code, verify it (dev mode returns the code as
-    devCode), and for a new number finish sign-up with role + name. Returns the final answer."""
     sent = call("POST", "/api/v1/auth/otp/send", {"phone": phone})
     if sent.status != 200:
         return sent
@@ -81,7 +79,7 @@ def main() -> int:
     r = call("GET", "/health")
     check("health check responds", r.status == 200 and r.body["status"] == "ok", r)
 
-    # ------------------------------------------------------------ OTP sign-up (customer)
+    # OTP sign-up (customer)
     cust_phone = random_phone()
     r = call("POST", "/api/v1/auth/otp/send", {"phone": "12345"})
     check("OTP: a wrong phone number is rejected (400)", r.status == 400, r)
@@ -202,7 +200,7 @@ def main() -> int:
     r = call("GET", "/api/v1/me", token="not.a.real.token")
     check("fake token is rejected (401)", r.status == 401, r)
 
-    # ------------------------------------------------------------ Admin
+    # Admin
     r = call("POST", "/api/v1/auth/login", {"phone": ADMIN_PHONE, "password": "wrong-password"})
     check("wrong password is rejected (401)", r.status == 401, r)
 
@@ -227,7 +225,7 @@ def main() -> int:
         r,
     )
 
-    # ------------------------------------------------------------ Mediator
+    # Mediator
     r = otp_login(med_phone)
     check("mediator created by admin logs in with OTP", r.status == 200 and r.body["user"]["role"] == "MEDIATOR", r)
     med_refresh1 = r.body["refreshToken"]
@@ -239,7 +237,7 @@ def main() -> int:
         r,
     )
 
-    # ------------------------------------------------------------ Session refresh and theft protection
+    # Session refresh and theft protection
     r = call("POST", "/api/v1/auth/refresh", {"refreshToken": med_refresh1})
     check("refresh gives a new pair of tokens", r.status == 200 and r.body["refreshToken"] != med_refresh1, r)
     med_refresh2 = r.body["refreshToken"]
@@ -250,7 +248,7 @@ def main() -> int:
     r = call("POST", "/api/v1/auth/refresh", {"refreshToken": med_refresh2})
     check("reuse logs the user out everywhere", r.status == 401, r)
 
-    # ------------------------------------------------------------ Logout
+    # Logout
     r = otp_login(med_phone)
     med_refresh3 = r.body["refreshToken"]
     r = call("POST", "/api/v1/auth/logout", {"refreshToken": med_refresh3})
@@ -258,7 +256,7 @@ def main() -> int:
     r = call("POST", "/api/v1/auth/refresh", {"refreshToken": med_refresh3})
     check("refresh fails after logout", r.status == 401, r)
 
-    # ------------------------------------------------------------ Block and unblock
+    # Block and unblock
     r = call("PATCH", f"/api/v1/admin/users/{mediator_id}/status", {"status": "BLOCKED"}, admin_token)
     check("admin can block a mediator", r.status == 200 and r.body["user"]["status"] == "BLOCKED", r)
     r = otp_login(med_phone)
@@ -268,7 +266,7 @@ def main() -> int:
     check("unblocked mediator can log in again", r.status == 200, r)
     med_token = r.body["accessToken"]
 
-    # ------------------------------------------------------------ Coupons
+    # Coupons
     next_month = (datetime.now(UTC) + timedelta(days=30)).isoformat()
     batch_body = {"name": "Diwali Offer", "value": 500, "price": 450, "discountPct": 25, "expiresAt": next_month}
 
@@ -315,7 +313,7 @@ def main() -> int:
         cards[:3],
     )
 
-    # ------------------------------------------------------------ Printing
+    # Printing
     r = call("POST", f"/api/v1/admin/batches/{batch_id}/printed", None, admin_token)
     check("can't mark printed before the print file was downloaded (409)", r.status == 409, r)
 
@@ -417,7 +415,7 @@ def main() -> int:
 
     coupon["code"] = secret_code(coupon["cardNo"])
 
-    # ------------------------------------------------------------ Dispatch -> delivered -> claim
+    # Dispatch -> delivered -> claim
     friend_phone = random_phone()
     delivery = {
         "customerName": "Anita Rao",
@@ -579,7 +577,7 @@ def main() -> int:
     r = call("POST", f"/api/v1/admin/batches/{batch_id}/assign", {"mediatorId": mediator_id, "count": 1}, admin_token)
     check("mediator who owes gets no new coupons (409)", r.status == 409, r)
 
-    # ------------------------------------------------------------ Hand over a pack by card range
+    # Hand over a pack by card range
     range_phone = random_phone()
     r = call("POST", "/api/v1/admin/mediators", {"name": "Pack Test Mediator", "phone": range_phone}, admin_token)
     pack_mediator = r.body["user"]["id"]
@@ -630,7 +628,7 @@ def main() -> int:
     )
     check("sending both a range and a count is refused (400)", r.status == 400, r)
 
-    # ------------------------------------------------------------ Change password (Admins only)
+    # Change password (Admins only)
     r = call("POST", "/api/v1/auth/change-password", {"currentPassword": "x", "newPassword": "newpass456"}, cust_token)
     check("an OTP account has no password to change (400)", r.status == 400, r)
 
@@ -704,7 +702,7 @@ def main() -> int:
         db.execute(update(User).where(User.phone == pw_phone).values(status="BLOCKED"))
         db.commit()
 
-    # ------------------------------------------------------------ Edge cases
+    # Edge cases
     r = call("GET", "/api/v1/does-not-exist")
     check("unknown route gives 404", r.status == 404, r)
     r = call("POST", "/api/v1/auth/login", raw="{bad json")

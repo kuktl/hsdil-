@@ -1,9 +1,3 @@
-"""Mediator wallet top-ups through Razorpay.
-
-The app creates an order, completes Razorpay checkout and posts the signed result to /verify.
-The webhook confirms the same payment server-to-server; whichever arrives first credits the wallet.
-"""
-
 import json
 import secrets
 from datetime import datetime
@@ -50,7 +44,7 @@ class TopupOrderOut(CamelModel):
     amount_paise: int
     currency: str
     key_id: str
-    provider: str  # "fake" in development: complete with /fake-pay
+    provider: str
 
 
 class VerifyIn(CamelModel):
@@ -65,7 +59,7 @@ class PaymentOut(CamelModel):
     mediator_name: str | None = None
     purpose: str
     amount: Decimal
-    status: str  # CREATED, PAID, FAILED
+    status: str
     razorpay_order_id: str
     razorpay_payment_id: str | None
     paid_at: datetime | None
@@ -108,7 +102,6 @@ def _payment_dict(p: Payment, name: str | None = None) -> dict:
 
 
 def _mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str) -> Payment:
-    """Mark a top-up PAID and credit the wallet. Idempotent (row lock + reference payment:<id>)."""
     p = db.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
     if p.status == "PAID":
         log.info("PAYMENTS", f"Top-up #{p.id} was already paid (confirmation again via {via}). Nothing to do.")

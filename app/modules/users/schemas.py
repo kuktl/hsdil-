@@ -11,19 +11,17 @@ class WalletOut(CamelModel):
 
 
 class ProfileOut(CamelModel):
-    """Summary; the full profile is at GET /me/profile."""
-
     id: int
     profile_code: str
-    status: str  # DRAFT, SUBMITTED, APPROVED, REJECTED or HIDDEN
+    status: str
     name: str
-    is_complete: bool  # required fields, a photo and accepted terms
+    is_complete: bool
 
 
 class MeOut(CamelModel):
     user: PublicUser
-    wallet: WalletOut | None = None  # mediators
-    profile: ProfileOut | None = None  # customers
+    wallet: WalletOut | None = None
+    profile: ProfileOut | None = None
 
 
 class CreateMediatorIn(CamelModel):

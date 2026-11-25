@@ -29,7 +29,7 @@ class ForgetDeviceIn(CamelModel):
 
 class NotificationOut(CamelModel):
     id: int
-    kind: str  # e.g. PROFILE_APPROVED, CARD_CLAIMED, WALLET_TOPUP, LOW_DEPOSIT
+    kind: str
     title: str
     body: str
     read_at: datetime | None

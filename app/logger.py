@@ -1,8 +1,3 @@
-"""Console logging with timestamps (IST), levels and colours.
-
-Never log passwords, tokens, OTP codes or secret card codes; mask phone numbers.
-"""
-
 import contextlib
 import os
 import sys

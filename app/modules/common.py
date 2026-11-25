@@ -1,5 +1,3 @@
-"""Base schema and reusable field types. Validation messages are shown to end users."""
-
 import re
 from typing import Annotated
 
@@ -9,13 +7,10 @@ from pydantic.alias_generators import to_camel
 
 
 class CamelModel(BaseModel):
-    """snake_case in Python, camelCase in JSON."""
-
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, from_attributes=True)
 
 
 def _phone(v: str) -> str:
-    """Normalise an Indian mobile number ("+91 98765-43210", "09876543210", ...) to 10 digits."""
     digits = re.sub(r"[\s\-()]", "", str(v))
     for prefix in ("+91", "0091", "91", "0"):
         if digits.startswith(prefix) and len(digits) == len(prefix) + 10:

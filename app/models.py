@@ -1,5 +1,3 @@
-"""SQLAlchemy models. Schema changes go through Alembic migrations (alembic/versions)."""
-
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
@@ -23,8 +21,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class UTCDateTime(TypeDecorator):
-    """Stored as naive UTC, returned as timezone-aware UTC."""
-
     impl = DateTime
     cache_ok = True
 
@@ -67,7 +63,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     phone: Mapped[str] = mapped_column(String(15), nullable=False, unique=True)
     email: Mapped[str | None] = mapped_column(String(150), unique=True)
-    password_hash: Mapped[str | None] = mapped_column(String(100))  # admins only; others use OTP
+    password_hash: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(Enum("ACTIVE", "BLOCKED", name="status"), nullable=False, default="ACTIVE")
     created_by_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = created_at()
@@ -82,7 +78,6 @@ class RefreshToken(Base):
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
-    # ROTATED, LOGOUT, PASSWORD_CHANGED, BLOCKED or REUSE_DETECTED
     revoked_reason: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = created_at()
 
@@ -97,7 +92,6 @@ class OtpCode(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
-    # VERIFIED, REPLACED, EXPIRED or TOO_MANY_TRIES
     closed_reason: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = created_at()
 
@@ -113,13 +107,6 @@ class Device(Base):
 
 
 class CustomerProfile(Base):
-    """Matrimony profile.
-
-    source: APP (created at customer sign-up) or ADMIN (direct upload; user_id stays empty
-    until someone signs up with contact_phone). status: DRAFT -> SUBMITTED -> APPROVED or
-    REJECTED; HIDDEN is set by an admin.
-    """
-
     __tablename__ = "customer_profiles"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -187,7 +174,7 @@ class ProfilePhoto(Base):
     storage_key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
     content_type: Mapped[str] = mapped_column(String(30), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    position: Mapped[int] = mapped_column(Integer, nullable=False)  # 1 = main photo
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = created_at()
 
 
@@ -196,7 +183,7 @@ class CouponBatch(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
-    value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)  # moved to the company on claim
+    value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     discount_pct: Mapped[int] = mapped_column(Integer, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
@@ -209,12 +196,6 @@ class CouponBatch(Base):
 
 
 class Coupon(Base):
-    """A physical scratch card.
-
-    card_no is printed on the front; code is hidden under the scratch layer and is never
-    exposed to mediators. Lifecycle: CREATED -> ASSIGNED -> DISPATCHED -> DELIVERED -> CLAIMED.
-    """
-
     __tablename__ = "coupons"
     __table_args__ = (Index("coupons_batch_status_idx", "batch_id", "status"),)
 
@@ -238,9 +219,6 @@ class Coupon(Base):
 
 
 class Wallet(Base):
-    """MEDIATOR wallets hold a deposit that may go negative on a claim (the mediator owes);
-    the single COMPANY wallet receives claim value and can't go negative."""
-
     __tablename__ = "wallets"
     __table_args__ = (
         CheckConstraint("kind = 'MEDIATOR' OR balance >= 0", name="company_wallet_not_negative"),
@@ -256,9 +234,6 @@ class Wallet(Base):
 
 
 class WalletTransaction(Base):
-    """Append-only ledger. `reference` (e.g. "claim:45", "payment:12") is unique per wallet,
-    which makes every movement idempotent."""
-
     __tablename__ = "wallet_transactions"
     __table_args__ = (
         UniqueConstraint("wallet_id", "reference", name="wallet_tx_reference_once"),
@@ -276,15 +251,12 @@ class WalletTransaction(Base):
 
 
 class Withdrawal(Base):
-    """Mediator withdrawals are held at request time and settled as PAID or REJECTED;
-    company withdrawals are recorded as PAID immediately."""
-
     __tablename__ = "withdrawals"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     wallet_id: Mapped[int] = mapped_column(ForeignKey("wallets.id"), nullable=False, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    status: Mapped[str] = mapped_column(String(10), nullable=False)  # PENDING, PAID, REJECTED
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
     pay_to: Mapped[str] = mapped_column(String(150), nullable=False)
     requested_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
@@ -294,8 +266,6 @@ class Withdrawal(Base):
 
 
 class Payment(Base):
-    """Razorpay payment. Currently used for mediator wallet top-ups."""
-
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -331,8 +301,6 @@ class Notification(Base):
 
 
 class Lead(Base):
-    """Landing website submission: app_notify, callback or verified_signup."""
-
     __tablename__ = "leads"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

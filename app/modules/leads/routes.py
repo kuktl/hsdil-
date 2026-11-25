@@ -1,5 +1,3 @@
-"""Landing website leads (app_notify, callback, verified_signup). Status: NEW -> CONTACTED -> CLOSED."""
-
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -34,7 +32,6 @@ class LeadIn(CamelModel):
     @model_validator(mode="before")
     @classmethod
     def _website_names(cls, data):
-        """Map the website's "for" and "time" keys."""
         if isinstance(data, dict):
             data = dict(data)
             if "for" in data and "lookingFor" not in data:
@@ -97,7 +94,6 @@ router = APIRouter(tags=["Website leads"])
     summary="The landing website's forms: notify me, request a call, verified sign-up",
 )
 def create_lead(data: LeadIn, db: Session = Depends(get_db)):
-    # A repeat submission of the same type within a day updates the earlier lead.
     earlier = db.scalar(
         select(Lead).where(
             Lead.phone == data.phone, Lead.type == data.type, Lead.created_at > utcnow() - timedelta(days=1)

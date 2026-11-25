@@ -1,12 +1,3 @@
-"""OTP login for customers and mediators.
-
-1. send: a 6-digit code goes to the phone.
-2. verify: an existing user is logged in; a new number receives a signup token.
-3. complete_signup: the signup token plus role and name create the account.
-
-Codes are single-use, valid for CODE_MINUTES and stored only as a keyed hash.
-"""
-
 import math
 import secrets
 from datetime import timedelta
@@ -17,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.errors import bad_request, forbidden, too_many, unauthorized
-from app.integrations.sms import send_login_code
+from app.integrations.sms import SmsError, send_login_code
 from app.logger import log, mask_phone
 from app.models import OtpCode, User, utcnow
 from app.modules.auth.schemas import PublicUser
@@ -56,24 +47,28 @@ def send_code(db: Session, phone: str) -> dict:
         log.warn("OTP", f"Too many codes requested for {mask_phone(phone)} in the last hour")
         raise too_many("Too many codes requested for this number. Please try again in an hour.")
 
-    # Only the newest code is valid.
     db.execute(
         update(OtpCode)
         .where(OtpCode.phone == phone, OtpCode.closed_at.is_(None))
         .values(closed_at=now, closed_reason="REPLACED")
     )
     code = f"{secrets.randbelow(1_000_000):06d}"
-    db.add(
-        OtpCode(
-            phone=phone, code_hash=hash_otp(phone, code), attempts=0, expires_at=now + timedelta(minutes=CODE_MINUTES)
-        )
+    otp = OtpCode(
+        phone=phone, code_hash=hash_otp(phone, code), attempts=0, expires_at=now + timedelta(minutes=CODE_MINUTES)
     )
+    db.add(otp)
     db.commit()
 
-    send_login_code(phone, code)
+    try:
+        send_login_code(phone, code, CODE_MINUTES)
+    except SmsError:
+        # Close the undelivered code so the user can retry without the resend wait.
+        otp.closed_at, otp.closed_reason = utcnow(), "SEND_FAILED"
+        db.commit()
+        raise
     log.info("OTP", f"Login code sent to {mask_phone(phone)} (valid {CODE_MINUTES} minutes)")
     result = {"sent": True, "expires_in_seconds": CODE_MINUTES * 60, "resend_after_seconds": RESEND_AFTER_SECONDS}
-    if settings.OTP_PROVIDER == "console":  # rejected in production by config
+    if settings.OTP_PROVIDER == "console":
         result["dev_code"] = code
     return result
 

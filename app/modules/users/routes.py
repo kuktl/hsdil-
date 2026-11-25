@@ -106,7 +106,6 @@ def set_status(
 
     target.status = data.status
     db.commit()
-    # Refresh tokens are revoked now; access tokens already issued expire on their own.
     if data.status == "BLOCKED":
         revoke_all_for_user(db, id, "BLOCKED")
     action = "BLOCKED" if data.status == "BLOCKED" else "unblocked"

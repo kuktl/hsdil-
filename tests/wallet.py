@@ -46,7 +46,6 @@ def login(phone: str, password: str) -> str:
 
 
 def otp_signup_customer() -> str:
-    """A brand-new customer signs up with OTP; returns their access token."""
     phone = "9" + str(random.randint(100000000, 999999999))
     sent = httpx.post(BASE + "/api/v1/auth/otp/send", json={"phone": phone}, timeout=30).json()
     r = httpx.post(BASE + "/api/v1/auth/otp/verify", json={"phone": phone, "code": sent["devCode"]}, timeout=30).json()
@@ -59,7 +58,6 @@ def otp_signup_customer() -> str:
 
 
 def otp_login(phone: str) -> str:
-    """Mediators log in with OTP. In development the code comes back as devCode."""
     sent = httpx.post(BASE + "/api/v1/auth/otp/send", json={"phone": phone}, timeout=30).json()
     r = httpx.post(BASE + "/api/v1/auth/otp/verify", json={"phone": phone, "code": sent["devCode"]}, timeout=30)
     return r.json()["accessToken"]
@@ -74,7 +72,7 @@ def main() -> int:
         mediator = create_user(db, role="MEDIATOR", name="Wallet Test Mediator", phone=phone)
     mid = mediator.id
 
-    # ------------------------------------------------------------ money in and out
+    # Money in and out
     with SessionLocal() as db:
         t = credit_tx(db, mid, Decimal("1000.00"), f"test-payment:{tag}", "Bought 10 coupons")
         db.commit()
@@ -95,7 +93,7 @@ def main() -> int:
             ok = e.status == 409 and "Not enough wallet balance" in e.message
     check("can't deduct more than the balance (409), nothing changes", ok)
 
-    # ------------------------------------------------------------ the same thing twice
+    # The same thing twice
     with SessionLocal() as db:
         again = credit_tx(db, mid, Decimal("1000.00"), f"test-payment:{tag}", "Bought 10 coupons")
         db.commit()
@@ -114,7 +112,7 @@ def main() -> int:
             ok = e.status == 409
     check("a reference can't be reused for a different amount (409)", ok)
 
-    # ------------------------------------------------------------ 10 deductions at once
+    # 10 deductions at once
     # Balance is 700. Ten deductions of ₹100 arrive at the same moment: exactly 7 may pass.
     def deduct(i: int) -> str:
         with SessionLocal() as db:
@@ -134,7 +132,7 @@ def main() -> int:
         results,
     )
 
-    # ------------------------------------------------------------ the database's own rules
+    # The database's own rules
     with SessionLocal() as db:
         from sqlalchemy import update
 
@@ -151,7 +149,7 @@ def main() -> int:
             ok = isinstance(details, dict) and details.get("C") == "23514"
     check("the database itself refuses a negative COMPANY balance", ok)
 
-    # ------------------------------------------------------------ what the URLs show
+    # What the URLs show
     med_token = otp_login(phone)
     admin_token = login(os.environ["SEED_ADMIN_PHONE"], os.environ["SEED_ADMIN_PASSWORD"])
 
@@ -222,14 +220,11 @@ def post(path: str, body: dict, token: str):
 
 
 def secret_code(card_no: str, admin: str) -> str:
-    """What the customer reads after scratching (mediators can't see codes; Admin can)."""
     s, body = api("GET", f"/api/v1/admin/coupons?card={card_no}", admin)
     return body["data"][0]["code"]
 
 
 def claim(med: str, cust: str, coupon: dict, admin: str) -> int:
-    """The real flow: mediator dispatches the card, marks it delivered, customer claims it.
-    Returns the claim's HTTP status."""
     post(
         f"/api/v1/mediator/cards/{coupon['cardNo']}/dispatch",
         {"customerName": "Test Customer", "customerPhone": "9876500001", "address": "1-2-3, Main Road, Guntur 522001"},
@@ -242,8 +237,6 @@ def claim(med: str, cust: str, coupon: dict, admin: str) -> int:
 
 
 def wallet_v2(admin_token: str) -> None:
-    """The agreed money model, end to end: deposit covers coupons, claims move money to the
-    company, a mediator can go below 0 (owes) and then gets no new coupons, withdrawals."""
     from datetime import datetime, timedelta
 
     print("\n  -- Wallet v2: company wallet, claims, owing, withdrawals --")
@@ -296,7 +289,7 @@ def wallet_v2(admin_token: str) -> None:
         row,
     )
 
-    # ----- 4 cards dispatched, delivered and claimed. ₹4000 moves out, only ₹3000 was there -> owes ₹1000
+    # 4 cards dispatched, delivered and claimed. ₹4000 moves out, only ₹3000 was there -> owes ₹1000
     cust = otp_signup_customer()
     s, body = api("GET", "/api/v1/mediator/coupons?status=ASSIGNED&limit=5", med)
     coupons = body["data"]
@@ -346,7 +339,7 @@ def wallet_v2(admin_token: str) -> None:
         o,
     )
 
-    # ----- the mediator pays ₹6000 -> balance ₹5000, needs ₹1000, ₹4000 spare
+    # The mediator pays ₹6000 -> balance ₹5000, needs ₹1000, ₹4000 spare
     s, body = post(
         f"/api/v1/admin/mediators/{mid}/wallet/deposits", {"amount": 6000, "note": "UPI ref 4321"}, admin_token
     )
@@ -395,7 +388,7 @@ def wallet_v2(admin_token: str) -> None:
         body,
     )
 
-    # ----- the company takes out its earnings
+    # The company takes out its earnings
     s, body = api("GET", "/api/v1/admin/wallet", admin_token)
     company_now = Decimal(body["wallet"]["balance"])
     s, body = post(
@@ -417,7 +410,7 @@ def wallet_v2(admin_token: str) -> None:
         body,
     )
 
-    # ----- who may do what
+    # Who may do what
     s, body = api("GET", "/api/v1/admin/wallet", med)
     check("a mediator can't see the company wallet (403)", s == 403, body)
     s, body = post(f"/api/v1/admin/mediators/{mid}/wallet/deposits", {"amount": 99999, "note": "free money"}, med)

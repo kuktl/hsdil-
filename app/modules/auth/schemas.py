@@ -17,7 +17,7 @@ class OtpSendOut(CamelModel):
     sent: bool
     expires_in_seconds: int
     resend_after_seconds: int
-    dev_code: str | None = None  # only with OTP_PROVIDER=console
+    dev_code: str | None = None
 
 
 def _six_digits(v: str) -> str:
@@ -34,7 +34,6 @@ class OtpVerifyIn(CamelModel):
     @model_validator(mode="before")
     @classmethod
     def _accept_otp_name(cls, data):
-        """Accept "otp" as an alias of "code" (used by the landing website)."""
         if isinstance(data, dict) and "code" not in data and "otp" in data:
             data = {**data, "code": data["otp"]}
         return data
@@ -104,8 +103,6 @@ class SessionOut(TokensOut):
 
 
 class OtpVerifyOut(CamelModel):
-    """Existing user: user and tokens. New number: signupToken for /auth/otp/complete-signup."""
-
     is_new_user: bool
     user: PublicUser | None = None
     access_token: str | None = None

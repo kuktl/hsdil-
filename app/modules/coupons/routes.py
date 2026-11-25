@@ -183,7 +183,6 @@ def my_customers(
 customer_router = APIRouter(prefix="/customer", tags=["Customer: Scratch cards"])
 customer_only = require_role("CUSTOMER")
 
-# Per-customer limit on claim attempts, against code guessing.
 _CLAIM_WINDOW, _CLAIM_LIMIT = 15 * 60, 10
 _claims: dict[int, deque[float]] = defaultdict(deque)
 _claims_lock = threading.Lock()

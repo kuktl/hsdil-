@@ -25,7 +25,6 @@ from app.modules.auth.schemas import (
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
-# Per-IP limit on auth attempts (in-process; relaxed outside production).
 _WINDOW_SECONDS = 15 * 60
 _LIMIT = 20 if settings.is_production else 500
 _attempts: dict[str, deque[float]] = defaultdict(deque)

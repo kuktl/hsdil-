@@ -1,9 +1,3 @@
-"""In-app notifications with push delivery.
-
-notify() and notify_admins() don't commit, so a notification is saved atomically with the
-action that caused it.
-"""
-
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -23,7 +17,6 @@ def notify_admins(db: Session, kind: str, title: str, body: str) -> None:
 
 
 def register_device(db: Session, user_id: int, token: str, platform: str) -> None:
-    """Register a push token, reassigning it if another user registered it before."""
     device = db.scalar(select(Device).where(Device.fcm_token == token))
     if device is None:
         db.add(Device(user_id=user_id, fcm_token=token, platform=platform))
@@ -57,7 +50,6 @@ def list_mine(db: Session, user_id: int, unread_only: bool, limit: int, offset: 
 
 
 def mark_read(db: Session, user_id: int, ids: list[int] | None) -> int:
-    """Mark the given notifications (all when ids is empty) as read; returns the count."""
     query = update(Notification).where(Notification.user_id == user_id, Notification.read_at.is_(None))
     if ids:
         query = query.where(Notification.id.in_(ids))

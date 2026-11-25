@@ -9,7 +9,6 @@ from app.modules.common import CamelModel, Name, Phone
 
 
 def _money(v: object) -> Decimal:
-    """Accept a number or numeric string; return an exact two-decimal Decimal."""
     try:
         d = Decimal(str(v))
     except (InvalidOperation, ValueError):
@@ -56,7 +55,7 @@ Count = Annotated[int, AfterValidator(_count)]
 
 class CreateBatchIn(CamelModel):
     name: Annotated[str, AfterValidator(_batch_name)]
-    value: Money  # moved from the mediator wallet to the company wallet on claim
+    value: Money
     price: Money
     discount_pct: Annotated[int, AfterValidator(_discount)]
     expires_at: Annotated[datetime, AfterValidator(_future)]
@@ -81,8 +80,6 @@ class GenerateIn(CamelModel):
 
 
 class AssignIn(CamelModel):
-    """Assign either an exact card range (fromCard..toCard) or the next `count` unassigned cards."""
-
     mediator_id: int
     from_card: str | None = Field(None, description="First card number of the pack, e.g. B12-00001")
     to_card: str | None = Field(None, description="Last card number of the pack, e.g. B12-00050")
@@ -108,7 +105,6 @@ def _address(v: str) -> str:
 
 
 def _coupon_code(v: str) -> str:
-    """Normalise a typed code (any case, spaces, optional "HM-" prefix) to HM-XXXXXXXX."""
     v = re.sub(r"[\s-]", "", v.upper())
     v = v[2:] if v.startswith("HM") and len(v) == 10 else v
     if not re.fullmatch(r"[A-Z0-9]{8}", v):
@@ -158,7 +154,7 @@ class BatchOut(CamelModel):
     created_at: datetime
     expired: bool
     counts: Counts
-    card_numbers: str | None  # e.g. "B12-00001 to B12-00500"
+    card_numbers: str | None
     export_count: int
     last_exported_at: datetime | None
     printed_at: datetime | None
@@ -190,7 +186,7 @@ class AssignOut(CamelModel):
 class CouponOut(CamelModel):
     id: int
     card_no: str
-    code: str | None  # null for mediators
+    code: str | None
     status: str
     batch_id: int
     batch_name: str
@@ -207,8 +203,8 @@ class CouponOut(CamelModel):
     delivered_at: datetime | None
     claimed_at: datetime | None
     created_at: datetime
-    expired: bool  # never true once claimed
-    mediator_name: str | None = None  # admin list only
+    expired: bool
+    mediator_name: str | None = None
 
 
 class CouponList(CamelModel):
@@ -232,7 +228,7 @@ class SummaryOut(CamelModel):
 
 class DispatchOut(CamelModel):
     coupon: CouponOut
-    customer_message: str  # text the mediator can forward to the customer
+    customer_message: str
 
 
 class CouponResponse(CamelModel):

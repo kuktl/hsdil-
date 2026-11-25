@@ -1,5 +1,3 @@
-"""Scratch cards: batches, generation, printing, assignment, dispatch, delivery and claims."""
-
 import csv
 import io
 import re
@@ -66,7 +64,6 @@ def card_no(batch_id: int, n: int) -> str:
 
 
 def parse_card_no(value: str) -> tuple[int, int]:
-    """'b12-47', 'B12-00047' -> (12, 47). Raises 400 if it isn't a card number."""
     m = re.fullmatch(r"B(\d{1,6})-?(\d{1,5})", value.strip().upper().replace(" ", ""))
     if not m or int(m.group(2)) == 0:
         raise bad_request(f"{value!r} isn't a card number. Card numbers look like B12-00047.")
@@ -118,13 +115,11 @@ def list_batches(db: Session, limit: int, offset: int) -> tuple[list[dict], int]
 
 
 def generate_coupons(db: Session, batch_id: int, count: int) -> dict:
-    """Add `count` cards with sequential card numbers and random codes, atomically."""
     if get_batch(db, batch_id)["expired"]:
         raise bad_request("This batch has expired. Create a new batch instead.")
 
     chunk = 500
     try:
-        # Lock the batch so concurrent requests can't allocate the same card numbers.
         db.execute(select(CouponBatch.id).where(CouponBatch.id == batch_id).with_for_update())
         next_n = (db.scalar(select(func.count()).select_from(Coupon).where(Coupon.batch_id == batch_id)) or 0) + 1
         if next_n + count - 1 > 99_999:
@@ -133,7 +128,6 @@ def generate_coupons(db: Session, batch_id: int, count: int) -> dict:
         while done < count:
             size = min(chunk, count - done)
             numbers = [card_no(batch_id, next_n + done + i) for i in range(size)]
-            # Retry with fresh codes in the unlikely event of a collision.
             for attempt in range(1, 6):
                 codes: set[str] = set()
                 while len(codes) < size:
@@ -173,7 +167,6 @@ def generate_coupons(db: Session, batch_id: int, count: int) -> dict:
 
 
 def print_file(db: Session, admin_id: int, batch_id: int) -> tuple[str, str]:
-    """CSV of card numbers and codes for the printer. Downloads are counted and logged."""
     batch = db.get(CouponBatch, batch_id)
     if batch is None:
         raise not_found("Batch not found")
@@ -233,10 +226,6 @@ def assign_coupons_tx(
     from_card: str | None = None,
     to_card: str | None = None,
 ) -> list[str]:
-    """Assign a card range or the next `count` cards to a mediator; returns the card numbers.
-
-    Rows are locked FOR UPDATE. The caller commits.
-    """
     if from_card is not None:
         wanted = _range_numbers(batch_id, from_card, to_card)
         rows = db.execute(
@@ -338,7 +327,6 @@ _COUPON_COLUMNS = [
 
 
 def _with_expired(row, hide_code: bool = False) -> dict:
-    """Add the `expired` flag; with hide_code, blank the code (mediator views)."""
     c = dict(row)
     c["expired"] = c["status"] != "CLAIMED" and _is_expired(c["expires_at"])
     if hide_code:
@@ -387,7 +375,6 @@ def list_coupons(
 def list_mediator_coupons(
     db: Session, mediator_id: int, status: str | None, limit: int, offset: int, card: str | None = None
 ) -> tuple[list[dict], int]:
-    """A mediator's cards, codes hidden. AVAILABLE means assigned and not expired."""
     conditions = [Coupon.mediator_id == mediator_id]
     if card:
         conditions.append(Coupon.card_no == normalise_card_no(card))
@@ -440,7 +427,6 @@ def _lock_mediator_coupon(db: Session, mediator_id: int, card: str) -> dict:
 
 
 def dispatch_coupon(db: Session, mediator_id: int, card: str, name: str, phone: str, address: str) -> dict:
-    """ASSIGNED -> DISPATCHED. Repeating with the same phone returns the earlier result."""
     try:
         coupon = _lock_mediator_coupon(db, mediator_id, card)
         if coupon["status"] in ("DISPATCHED", "DELIVERED", "CLAIMED"):
@@ -476,7 +462,6 @@ def dispatch_coupon(db: Session, mediator_id: int, card: str, name: str, phone: 
 
 
 def mark_delivered(db: Session, mediator_id: int, card: str) -> dict:
-    """DISPATCHED -> DELIVERED, after the customer confirms receipt. Idempotent."""
     try:
         coupon = _lock_mediator_coupon(db, mediator_id, card)
         if coupon["status"] in ("DELIVERED", "CLAIMED"):
@@ -510,7 +495,6 @@ def _customer_message(c: dict) -> str:
 
 
 def mediator_customers(db: Session, mediator_id: int, limit: int, offset: int) -> tuple[list[dict], int]:
-    """One row per customer phone the mediator dispatched to."""
     where = and_(Coupon.mediator_id == mediator_id, Coupon.status.in_(["DISPATCHED", "DELIVERED", "CLAIMED"]))
     rows = (
         db.execute(
@@ -537,10 +521,6 @@ def mediator_customers(db: Session, mediator_id: int, limit: int, offset: int) -
 
 
 def claim_coupon(db: Session, customer_id: int, code: str) -> dict:
-    """DELIVERED -> CLAIMED, moving the card value from the mediator to the company wallet.
-
-    Both changes share one transaction. The mediator wallet may go negative.
-    """
     try:
         row = db.execute(
             select(Coupon, CouponBatch.value, CouponBatch.name, CouponBatch.discount_pct, CouponBatch.expires_at)

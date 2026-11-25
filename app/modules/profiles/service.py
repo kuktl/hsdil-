@@ -1,10 +1,3 @@
-"""Matrimony profiles.
-
-Customer profiles go DRAFT -> SUBMITTED -> APPROVED or REJECTED; editing an approved profile
-returns it to SUBMITTED. Admin direct uploads are approved immediately and are linked to a
-user when someone signs up with the profile's contact phone.
-"""
-
 import secrets
 
 from pydantic.alias_generators import to_camel
@@ -17,7 +10,6 @@ from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
 from app.modules.notifications.service import notify, notify_admins
 
-# Required to submit, or for an admin upload.
 REQUIRED = [
     "surname",
     "name",
@@ -55,7 +47,6 @@ MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
 
 def new_profile(db: Session, **values) -> CustomerProfile:
-    """Insert a profile and assign its code (HP + zero-padded id). The caller commits."""
     p = CustomerProfile(profile_code="NEW" + secrets.token_hex(4), **values)
     db.add(p)
     db.flush()
@@ -64,10 +55,6 @@ def new_profile(db: Session, **values) -> CustomerProfile:
 
 
 def link_or_create_for_customer(db: Session, user: User) -> CustomerProfile:
-    """Link an unclaimed admin-uploaded profile with this phone, or create an empty one.
-
-    The caller commits as part of sign-up.
-    """
     waiting = db.scalars(
         select(CustomerProfile)
         .where(CustomerProfile.contact_phone == user.phone, CustomerProfile.user_id.is_(None))
@@ -82,7 +69,7 @@ def link_or_create_for_customer(db: Session, user: User) -> CustomerProfile:
             f"who just signed up with {mask_phone(user.phone)}",
         )
         return p
-    if len(waiting) > 1:  # ambiguous (e.g. a parent's phone on two profiles): left to an admin
+    if len(waiting) > 1:
         log.warn(
             "PROFILES",
             f"{len(waiting)} profiles wait for {mask_phone(user.phone)}; not linking any "
@@ -221,7 +208,6 @@ def submit(db: Session, p: CustomerProfile) -> dict:
 
 
 def admin_create(db: Session, admin_id: int, data: dict) -> dict:
-    """Direct upload: a complete profile, approved immediately."""
     missing = [f for f in REQUIRED if data.get(f) in (None, "")]
     if (data.get("siblings_count") or 0) > 0 and not data.get("siblings_details"):
         missing.append("siblings_details")
@@ -332,7 +318,6 @@ def list_profiles(
 
 
 def _image_type(data: bytes) -> tuple[str, str] | None:
-    """Detect the image type from its magic bytes."""
     if data[:3] == b"\xff\xd8\xff":
         return "image/jpeg", "jpg"
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -385,7 +370,7 @@ def delete_photo(db: Session, p: CustomerProfile, photo_id: int) -> dict:
     key = photo.storage_key
     db.delete(photo)
     db.flush()
-    for i, ph in enumerate(_photos(db, p.id), start=1):  # renumber without gaps
+    for i, ph in enumerate(_photos(db, p.id), start=1):
         ph.position = i
     db.commit()
     storage.delete(key)
@@ -394,7 +379,6 @@ def delete_photo(db: Session, p: CustomerProfile, photo_id: int) -> dict:
 
 
 def read_photo(db: Session, viewer_id: int, viewer_role: str, profile_id: int, photo_id: int) -> tuple[bytes, str]:
-    """Photos are visible to the profile owner and admins."""
     p = get_profile(db, profile_id)
     if viewer_role != "ADMIN" and p.user_id != viewer_id:
         raise forbidden("You can't see this photo")

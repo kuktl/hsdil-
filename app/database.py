@@ -1,5 +1,3 @@
-"""Database engine and per-request sessions."""
-
 import logging
 import ssl
 from collections.abc import Iterator
@@ -52,7 +50,6 @@ def _use_utc(dbapi_connection, _record) -> None:
 
 
 def explain_db_error(e: BaseException) -> str:
-    """One-line description of a connection error (pg8000 reports server errors as a dict)."""
     err = e.__cause__ or e
     if err.args and isinstance(err.args[0], dict):
         return str(err.args[0].get("M", err.args[0]))

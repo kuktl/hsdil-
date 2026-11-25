@@ -98,7 +98,7 @@ def main() -> int:
     admin = d["accessToken"]
     cust, cust_phone = signup("CUSTOMER", "Bindhu")
 
-    # ------------------------------------------------------------ a new customer's profile
+    # A new customer's profile
     s, d = req("GET", "/me/profile", cust)
     p = d.get("profile", {})
     check(
@@ -114,7 +114,7 @@ def main() -> int:
     s, d = req("GET", "/me", cust)
     check("GET /me shows the short profile summary", s == 200 and d["profile"]["status"] == "DRAFT", d)
 
-    # ------------------------------------------------------------ field rules
+    # Field rules
     s, d = req("PATCH", "/me/profile", cust, json={"dateOfBirth": "2015-01-01"})
     check("under 18 is refused (400)", s == 400 and "18" in str(d), d)
     s, d = req("PATCH", "/me/profile", cust, json={"heightCm": 300, "religion": "XYZ"})
@@ -144,7 +144,7 @@ def main() -> int:
         p,
     )
 
-    # ------------------------------------------------------------ photos
+    # Photos
     s, d = upload("/me/profile/photos", cust, b"this is not a photo", "notes.txt", "text/plain")
     check("a file that isn't a photo is refused (400)", s == 400 and "JPEG, PNG or WEBP" in str(d), d)
     s, d = upload("/me/profile/photos", cust, PNG + b"x" * (5 * 1024 * 1024))
@@ -166,7 +166,7 @@ def main() -> int:
     s, r = req("GET", photo["url"].replace("/api/v1", ""), admin)
     check("Admin can see it", s == 200, s)
 
-    # ------------------------------------------------------------ Terms + submit
+    # Terms + submit
     s, d = req("POST", "/me/profile/accept-terms", cust, json={"version": "2026-11"})
     check("Terms accepted: now the profile is complete", s == 200 and d["profile"]["isComplete"], d)
     s, d = req("POST", "/me/profile/submit", cust)
@@ -175,7 +175,7 @@ def main() -> int:
     check("pressing submit twice is safe", s == 200 and d["profile"]["status"] == "SUBMITTED", d)
     pid = d["profile"]["id"]
 
-    # ------------------------------------------------------------ Admin review
+    # Admin review
     s, d = req("GET", "/admin/profiles", admin, params={"status": "SUBMITTED", "q": d["profile"]["profileCode"]})
     check(
         "Admin finds it among SUBMITTED profiles by its code",
@@ -211,7 +211,7 @@ def main() -> int:
         d,
     )
 
-    # ------------------------------------------------------------ at most 5 photos
+    # At most 5 photos
     for _ in range(4):
         s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
     check("photos 2 to 5 are added", s == 201 and len(d["profile"]["photos"]) == 5, d)
@@ -224,7 +224,7 @@ def main() -> int:
         d,
     )
 
-    # ------------------------------------------------------------ Direct Upload + linking
+    # Direct Upload + linking
     s, d = req("POST", "/admin/profiles", admin, json={"name": "Only A Name"})
     check(
         "Direct Upload with empty required fields is refused, listing them (400)",
@@ -253,7 +253,7 @@ def main() -> int:
     s, d = req("POST", "/admin/profiles", admin, json={**FULL, "contactPhone": future_phone})
     check("Direct Upload for someone who already has an account + profile is refused (409)", s == 409, d)
 
-    # ------------------------------------------------------------ who may do what
+    # Who may do what
     med, _ = signup("MEDIATOR", "Test Mediator")
     s, _ = req("GET", "/me/profile", med)
     check("a mediator has no matrimony profile screen (403)", s == 403, s)

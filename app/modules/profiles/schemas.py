@@ -1,5 +1,3 @@
-"""Profile schemas. Fields are optional while drafting; service.REQUIRED is enforced on submit."""
-
 from datetime import date, datetime, time
 from typing import Annotated, Literal
 
@@ -9,8 +7,6 @@ from app.modules.common import CamelModel, Phone
 
 
 def _text(max_len: int):
-    """Whitespace-collapsed, non-blank text of at most max_len characters."""
-
     def check(v: str) -> str:
         v = " ".join(str(v).split())
         if not v:
@@ -41,9 +37,6 @@ ProfileStatus = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "HIDDEN"]
 
 
 class ProfileFields(CamelModel):
-    """Partial update: omitted fields are unchanged; null clears a field (except name)."""
-
-    # Profile details
     surname: Text100 | None = None
     name: Text100 | None = None
     gender: Gender | None = None
@@ -62,13 +55,11 @@ class ProfileFields(CamelModel):
     sub_caste: Text100 | None = None
     gothram: Text100 | None = None
     city: Text100 | None = None
-    # Qualifications
     employed_at: Text150 | None = None
     qualification: Text150 | None = None
     annual_income: Short | None = Field(None, description='A range as text, e.g. "6-8 LPA"')
     profession: Text150 | None = None
     current_address: Text300 | None = None
-    # Family
     father_name: Text150 | None = None
     father_occupation: Text150 | None = None
     mother_name: Text150 | None = None
@@ -78,7 +69,6 @@ class ProfileFields(CamelModel):
     native_place: Text150 | None = None
     family_address: Text300 | None = None
     contact_phone: Phone | None = None
-    # Other details
     preference_1: Text1000 | None = None
     preference_2: Text1000 | None = None
 
@@ -140,21 +130,21 @@ class StatusIn(CamelModel):
 
 class PhotoOut(CamelModel):
     id: int
-    position: int  # 1 = main photo
+    position: int
     content_type: str
     size_bytes: int
-    url: str  # requires the bearer token
+    url: str
 
 
 class ProfileOut(ProfileFields):
     id: int
-    profile_code: str  # e.g. HP000123
+    profile_code: str
     status: ProfileStatus
     status_note: str | None
-    source: str  # APP or ADMIN
-    user_id: int | None  # null until the person signs up
+    source: str
+    user_id: int | None
     photos: list[PhotoOut]
-    missing_fields: list[str]  # camelCase names still required before submitting
+    missing_fields: list[str]
     is_complete: bool
     terms_accepted_at: datetime | None
     submitted_at: datetime | None

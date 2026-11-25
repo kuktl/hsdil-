@@ -1,5 +1,3 @@
-"""Push notifications (PUSH_PROVIDER). "console" logs the message instead of sending it."""
-
 from app.config import settings
 from app.logger import gray, log
 

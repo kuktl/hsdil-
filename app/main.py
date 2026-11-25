@@ -1,5 +1,3 @@
-"""FastAPI application: middleware, error handlers and routers."""
-
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -109,7 +107,6 @@ async def log_and_secure(request: Request, call_next):
 
 
 def _log_request(request: Request, status: int, start: float) -> None:
-    """Log the route summary, status, duration and caller; on failure, the reason and a hint."""
     ms = (time.perf_counter() - start) * 1000
     user = getattr(request.state, "user", None)
     caller = f"{user.role} #{user.id}" if user else "guest"

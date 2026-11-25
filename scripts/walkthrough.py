@@ -86,7 +86,6 @@ def money(label: str, amount: str) -> str:
 
 
 def otp_login(phone: str, who: str, name: str | None = None, role: str | None = None) -> str:
-    """The OTP screens: send code, type it in, (new number: name + role)."""
     s, d = send("POST", "/auth/otp/send", {"phone": phone})
     explain(
         f"The server made a 6-digit code. In the real app it arrives by SMS/WhatsApp.\n"
@@ -123,7 +122,7 @@ def main() -> None:
     ravi_phone = "98" + str(random.randint(10000000, 99999999))
     anita_phone = "97" + str(random.randint(10000000, 99999999))
 
-    # ---------------------------------------------------------------- Admin sets up
+    # Admin sets up
     step("ADMIN", "Admin logs in", "Admin dashboard → Login (phone + password)")
     s, d = send(
         "POST", "/auth/login", {"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]}
@@ -165,7 +164,7 @@ def main() -> None:
     )
     pause()
 
-    # ---------------------------------------------------------------- Mediator
+    # Mediator
     step("MEDIATOR", "Ravi logs in with OTP", "Mediator app → Enter mobile → Enter OTP")
     ravi = otp_login(ravi_phone, "MEDIATOR")
     pause()
@@ -212,7 +211,7 @@ def main() -> None:
       {gray(d['customerMessage'])}""")
     pause()
 
-    # ---------------------------------------------------------------- Customer
+    # Customer
     step("CUSTOMER", "Anita signs up with OTP", "Customer app → Enter mobile → Enter OTP → Name")
     anita = otp_login(anita_phone, "CUSTOMER", name="Anita Rao", role="CUSTOMER")
     pause()
@@ -240,7 +239,7 @@ def main() -> None:
     result(f"{green(d['message'])}")
     pause()
 
-    # ---------------------------------------------------------------- Money
+    # Money
     step("MONEY", "Where did the money go?", "Mediator app → Wallet   and   Admin dashboard → Company wallet")
     s, d = send("GET", "/mediator/wallet", token=ravi)
     w = d["wallet"]
@@ -273,8 +272,6 @@ def main() -> None:
 
 
 def part_two(admin: str, ravi: str, anita: str, anita_phone: str) -> None:
-    """The rest of the app: website lead, matrimony profile, Admin review, online top-up,
-    notifications, reports."""
     print()
     print(bold(magenta("  Part 2: profiles, payments, notifications, reports")))
 

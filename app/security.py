@@ -1,5 +1,3 @@
-"""Password hashing, JWTs, refresh tokens and OTP hashing."""
-
 import hashlib
 import hmac
 import secrets
@@ -39,7 +37,6 @@ def create_access_token(user_id: int, role: str) -> str:
 
 
 def read_access_token(token: str) -> tuple[int, str]:
-    """Return (user_id, role); raise jwt.PyJWTError for invalid, expired or non-access tokens."""
     data = jwt.decode(token, settings.JWT_ACCESS_SECRET, algorithms=["HS256"])
     if data.get("typ", "access") != "access" or "sub" not in data or "role" not in data:
         raise jwt.InvalidTokenError("not an access token")
@@ -47,14 +44,12 @@ def read_access_token(token: str) -> tuple[int, str]:
 
 
 def create_signup_token(phone: str) -> str:
-    """Short-lived proof that `phone` was verified by OTP, used to complete sign-up."""
     now = datetime.now(UTC)
     payload = {"typ": "signup", "phone": phone, "iat": now, "exp": now + timedelta(minutes=SIGNUP_TOKEN_MINUTES)}
     return jwt.encode(payload, settings.JWT_ACCESS_SECRET, algorithm="HS256")
 
 
 def read_signup_token(token: str) -> str:
-    """Return the verified phone number; raise jwt.PyJWTError for anything else."""
     data = jwt.decode(token, settings.JWT_ACCESS_SECRET, algorithms=["HS256"])
     if data.get("typ") != "signup" or "phone" not in data:
         raise jwt.InvalidTokenError("not a sign-up token")

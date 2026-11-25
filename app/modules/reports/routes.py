@@ -1,8 +1,3 @@
-"""Admin dashboard reports and CSV exports.
-
-Revenue is the value of claimed cards credited to the company wallet. Months are in IST.
-"""
-
 import csv
 import io
 from datetime import UTC, date, datetime, timedelta
@@ -108,11 +103,9 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
     for i in range(months - 1, -1, -1):
         y, mo = divmod(today.year * 12 + today.month - 1 - i, 12)
         keys.append(f"{y:04d}-{mo + 1:02d}")
-    # One day of margin; the IST offset is applied in _month.
     since = datetime(int(keys[0][:4]), int(keys[0][5:]), 1, tzinfo=UTC) - timedelta(days=1)
 
     def by_month(when, value, *conditions, join=None):
-        """{"YYYY-MM": (count, total)} for rows whose `when` falls in the range."""
         month = _month(when)
         query = select(
             month, func.count(), func.coalesce(func.sum(value), 0) if value is not None else literal_column("0")
@@ -259,7 +252,7 @@ def export(
     elif what == "mediators":
         data = _mediator_rows(db, None, 0)
         content = _csv(list(data[0].keys()) if data else ["mediatorId"], [list(d.values()) for d in data])
-    elif what == "coupons":  # codes are never exported
+    elif what == "coupons":
         cols = [
             "card_no",
             "status",

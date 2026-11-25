@@ -1,5 +1,3 @@
-"""Application settings, read from the environment (and .env) and validated at startup."""
-
 import sys
 from typing import Literal
 from urllib.parse import urlsplit
@@ -15,18 +13,17 @@ class Settings(BaseSettings):
     PORT: int = 4001
     CORS_ORIGINS: str = ""
 
-    # Database
     DATABASE_URL: str
-    DATABASE_SSL_ROOT_CERT: str = ""  # optional CA file to verify the server certificate
-    DATABASE_MAX_CONNECTIONS: int = Field(default=5, ge=1, le=50)  # per process; Supabase free tier allows 15
+    DATABASE_SSL_ROOT_CERT: str = ""
+    DATABASE_MAX_CONNECTIONS: int = Field(default=5, ge=1, le=50)
 
-    # Auth
     JWT_ACCESS_SECRET: str = Field(min_length=32)
     ACCESS_TOKEN_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_DAYS: int = Field(default=30, gt=0)
 
-    # External services ("console" / "fake" are development stand-ins)
-    OTP_PROVIDER: Literal["console"] = "console"
+    OTP_PROVIDER: Literal["console", "msg91"] = "console"
+    MSG91_AUTH_KEY: str = ""
+    MSG91_TEMPLATE_ID: str = ""
     PUSH_PROVIDER: Literal["console"] = "console"
     PAYMENT_PROVIDER: Literal["fake", "razorpay"] = "fake"
     RAZORPAY_KEY_ID: str = ""
@@ -50,6 +47,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _real_services_in_production(self):
+        if self.OTP_PROVIDER == "msg91" and not (self.MSG91_AUTH_KEY and self.MSG91_TEMPLATE_ID):
+            raise ValueError("OTP_PROVIDER=msg91 requires MSG91_AUTH_KEY and MSG91_TEMPLATE_ID")
         if self.ENVIRONMENT != "production":
             return self
         if self.OTP_PROVIDER == "console":
