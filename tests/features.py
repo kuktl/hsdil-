@@ -241,8 +241,14 @@ def main() -> int:
         s == 200 and len(d["months"]) == 3 and float(d["months"][-1]["onlineTopupsAmount"]) >= 4000,
         d,
     )
-    s, d = req("GET", "/admin/reports/mediators", admin, params={"limit": 100})
-    me_row = next((r for r in d.get("data", []) if r["mediatorId"] == mid), None)
+    me_row, page = None, 1
+    while me_row is None:
+        s, d = req("GET", "/admin/reports/mediators", admin, params={"limit": 100, "page": page})
+        rows = d.get("data", []) if s == 200 else []
+        me_row = next((r for r in rows if r["mediatorId"] == mid), None)
+        if len(rows) < 100:
+            break
+        page += 1
     check(
         "mediator report includes this mediator with their wallet",
         s == 200 and me_row and float(me_row["walletBalance"]) == 4000,
