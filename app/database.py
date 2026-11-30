@@ -1,8 +1,9 @@
 import logging
 import ssl
+import time
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, exc
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
@@ -31,7 +32,6 @@ engine = create_engine(
     pool_size=settings.DATABASE_MAX_CONNECTIONS,
     max_overflow=0,
     pool_timeout=30,
-    pool_pre_ping=True,
     pool_recycle=180,  # the Supabase pooler drops idle connections after a few minutes
     connect_args=_connect_args,
 )
@@ -39,6 +39,29 @@ engine = create_engine(
 # The pool logs a traceback when closing a connection the server already dropped; the
 # connection is replaced transparently, so this is noise.
 logging.getLogger("sqlalchemy.pool").setLevel(logging.CRITICAL)
+
+# Each database round trip is expensive over the internet, so a connection is only pinged
+# before use when it has been idle long enough to have been dropped (instead of pool_pre_ping
+# on every checkout).
+_PING_AFTER_IDLE_SECONDS = 30
+
+
+@event.listens_for(engine, "checkin")
+def _mark_idle(_dbapi_connection, record) -> None:
+    record.info["idle_since"] = time.monotonic()
+
+
+@event.listens_for(engine, "checkout")
+def _ping_if_idle(dbapi_connection, record, _proxy) -> None:
+    idle_since = record.info.get("idle_since")
+    if idle_since is None or time.monotonic() - idle_since < _PING_AFTER_IDLE_SECONDS:
+        return
+    try:
+        alive = engine.dialect.do_ping(dbapi_connection)
+    except Exception as e:
+        raise exc.DisconnectionError() from e
+    if not alive:
+        raise exc.DisconnectionError()
 
 
 @event.listens_for(engine, "connect")

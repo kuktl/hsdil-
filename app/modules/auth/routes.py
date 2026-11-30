@@ -101,8 +101,8 @@ def login(data: LoginIn, db: Session = Depends(get_db)):
 
 @router.post(
     "/refresh",
-    response_model=TokensOut,
-    summary="Refresh tokens",
+    response_model=SessionOut,
+    summary="Refresh tokens (also returns the user)",
     responses={401: {"description": "Session expired, already used or logged out"}},
 )
 def refresh(data: RefreshIn, db: Session = Depends(get_db)):

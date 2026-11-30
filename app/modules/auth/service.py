@@ -52,10 +52,15 @@ def login(db: Session, data: LoginIn) -> SessionOut:
     return SessionOut(user=PublicUser.model_validate(user), **tokens.model_dump())
 
 
-def refresh(db: Session, token: str) -> TokensOut:
-    row = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_token(token)))
-    if row is None:
+def refresh(db: Session, token: str) -> SessionOut:
+    found = db.execute(
+        select(RefreshToken, User)
+        .join(User, User.id == RefreshToken.user_id)
+        .where(RefreshToken.token_hash == hash_token(token))
+    ).first()
+    if found is None:
         raise unauthorized("Session not found. Please log in again.")
+    row, user = found
     if row.revoked_at is not None:
         if row.revoked_reason in (None, "ROTATED"):
             log.warn(
@@ -74,8 +79,7 @@ def refresh(db: Session, token: str) -> TokensOut:
     if row.expires_at < utcnow():
         raise unauthorized("Session expired. Please log in again.")
 
-    user = db.get(User, row.user_id)
-    if user is None or user.status != "ACTIVE":
+    if user.status != "ACTIVE":
         raise forbidden("This account is not active")
 
     # Conditional update so only one of two concurrent refreshes succeeds.
@@ -84,12 +88,13 @@ def refresh(db: Session, token: str) -> TokensOut:
         .where(RefreshToken.id == row.id, RefreshToken.revoked_at.is_(None))
         .values(revoked_at=utcnow(), revoked_reason="ROTATED")
     )
-    db.commit()
     if result.rowcount == 0:
+        db.rollback()
         raise unauthorized("Session was already used. Please log in again.")
 
     log.info("AUTH", f"Session refreshed for user #{user.id} (new tokens issued)")
-    return issue_session(db, user)
+    tokens = issue_session(db, user)  # commits the rotation and the new token together
+    return SessionOut(user=PublicUser.model_validate(user), **tokens.model_dump())
 
 
 def logout(db: Session, token: str) -> None:

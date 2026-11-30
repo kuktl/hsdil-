@@ -45,6 +45,16 @@ def _month(col):
     return func.to_char(col + IST_SHIFT, literal_column("'YYYY-MM'"))
 
 
+def _counts_by(col):
+    """Scalar subquery returning {value: count} as JSON."""
+    grouped = select(col.label("k"), func.count().label("n")).group_by(col).subquery()
+    return select(func.json_object_agg(grouped.c.k, grouped.c.n)).scalar_subquery()
+
+
+def _wallets(aggregate):
+    return select(aggregate).select_from(Wallet).scalar_subquery()
+
+
 _CLAIM_CREDIT = and_(
     Wallet.kind == "COMPANY", WalletTransaction.type == "CREDIT", WalletTransaction.reference.like("claim:%")
 )
@@ -52,26 +62,28 @@ _CLAIM_CREDIT = and_(
 
 @router.get("/reports/overview", summary="Dashboard home: people, profiles, cards, money, leads")
 def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
-    users = dict(db.execute(select(User.role, func.count()).group_by(User.role)).all())
-    profiles = dict(db.execute(select(CustomerProfile.status, func.count()).group_by(CustomerProfile.status)).all())
-    cards = dict(db.execute(select(Coupon.status, func.count()).group_by(Coupon.status)).all())
-    claims = db.execute(
-        select(func.count(WalletTransaction.id), func.coalesce(func.sum(WalletTransaction.amount), 0))
-        .join(Wallet, Wallet.id == WalletTransaction.wallet_id)
-        .where(_CLAIM_CREDIT)
-    ).one()
-    m = db.execute(
+    claims = (
+        select(WalletTransaction.amount).join(Wallet, Wallet.id == WalletTransaction.wallet_id).where(_CLAIM_CREDIT)
+    )
+    paid = select(Payment.amount).where(Payment.status == "PAID")
+    owing = and_(Wallet.kind == "MEDIATOR", Wallet.balance < 0)
+    row = db.execute(  # one round trip for the whole dashboard
         select(
-            _sum_if(Wallet.kind == "COMPANY", Wallet.balance),
-            _sum_if(Wallet.kind == "MEDIATOR", Wallet.balance),
-            _sum_if(and_(Wallet.kind == "MEDIATOR", Wallet.balance < 0), -Wallet.balance),
-            _count_if(and_(Wallet.kind == "MEDIATOR", Wallet.balance < 0)),
+            _counts_by(User.role).label("users"),
+            _counts_by(CustomerProfile.status).label("profiles"),
+            _counts_by(Coupon.status).label("cards"),
+            _counts_by(Lead.status).label("leads"),
+            select(func.count()).select_from(claims.subquery()).scalar_subquery().label("claims_count"),
+            select(func.coalesce(func.sum(claims.subquery().c.amount), 0)).scalar_subquery().label("claims_sum"),
+            _wallets(_sum_if(Wallet.kind == "COMPANY", Wallet.balance)).label("company"),
+            _wallets(_sum_if(Wallet.kind == "MEDIATOR", Wallet.balance)).label("deposits"),
+            _wallets(_sum_if(owing, -Wallet.balance)).label("owed"),
+            _wallets(_count_if(owing)).label("owing"),
+            select(func.count()).select_from(paid.subquery()).scalar_subquery().label("topups_count"),
+            select(func.coalesce(func.sum(paid.subquery().c.amount), 0)).scalar_subquery().label("topups_sum"),
         )
     ).one()
-    topups = db.execute(
-        select(func.count(Payment.id), func.coalesce(func.sum(Payment.amount), 0)).where(Payment.status == "PAID")
-    ).one()
-    leads = dict(db.execute(select(Lead.status, func.count()).group_by(Lead.status)).all())
+    users, profiles, cards, leads = (row.users or {}, row.profiles or {}, row.cards or {}, row.leads or {})
     return {
         "users": {
             "customers": users.get("CUSTOMER", 0),
@@ -83,14 +95,14 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
         "cards": {s.lower(): cards.get(s, 0) for s in ("CREATED", "ASSIGNED", "DISPATCHED", "DELIVERED", "CLAIMED")}
         | {"total": sum(cards.values())},
         "money": {
-            "revenueFromClaims": _rupees(claims[1]),
-            "claimsCount": claims[0],
-            "companyWallet": _rupees(m[0]),
-            "mediatorDepositsHeld": _rupees(m[1]),
-            "owedByMediators": _rupees(m[2]),
-            "mediatorsOwing": int(m[3]),
-            "onlineTopupsCount": topups[0],
-            "onlineTopupsAmount": _rupees(topups[1]),
+            "revenueFromClaims": _rupees(row.claims_sum),
+            "claimsCount": row.claims_count,
+            "companyWallet": _rupees(row.company),
+            "mediatorDepositsHeld": _rupees(row.deposits),
+            "owedByMediators": _rupees(row.owed),
+            "mediatorsOwing": int(row.owing),
+            "onlineTopupsCount": row.topups_count,
+            "onlineTopupsAmount": _rupees(row.topups_sum),
         },
         "leads": {s: leads.get(s, 0) for s in ("NEW", "CONTACTED", "CLOSED")} | {"total": sum(leads.values())},
     }
