@@ -101,7 +101,7 @@ async def log_and_secure(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if not request.url.path.startswith(_UNLOGGED_PATHS):
+    if request.method != "OPTIONS" and not request.url.path.startswith(_UNLOGGED_PATHS):  # skip CORS preflights
         _log_request(request, response.status_code, start)
     return response
 
