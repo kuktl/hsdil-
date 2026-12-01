@@ -18,9 +18,15 @@ from app.modules.coupons.routes import customer_router as customer_coupons_route
 from app.modules.coupons.routes import mediator_router as mediator_coupons_router
 from app.modules.leads.routes import admin_router as admin_leads_router
 from app.modules.leads.routes import router as leads_router
+from app.modules.matching.routes import router as matching_router
+from app.modules.membership.routes import router as membership_router
 from app.modules.notifications.routes import router as notifications_router
+from app.modules.partners.routes import admin_router as admin_partners_router
+from app.modules.partners.routes import payout_admin_router
+from app.modules.partners.routes import router as partner_router
 from app.modules.payments.routes import admin_router as admin_payments_router
 from app.modules.payments.routes import mediator_router as mediator_topups_router
+from app.modules.payments.routes import payer_router
 from app.modules.payments.routes import webhook_router as payments_webhook_router
 from app.modules.profiles.routes import admin_router as admin_profiles_router
 from app.modules.profiles.routes import customer_router as customer_profile_router
@@ -43,9 +49,13 @@ TAGS = [
     {"name": "Auth", "description": "OTP and admin login, sessions"},
     {"name": "Account", "description": "The current user"},
     {"name": "Customer: Profile", "description": "The customer's matrimony profile"},
-    {"name": "Customer: Scratch cards", "description": "Claiming delivered scratch cards"},
+    {"name": "Customer: Membership", "description": "Plans, coupon at checkout, my membership"},
+    {"name": "Customer: Matches", "description": "Matches, search, profiles, interests, shortlist"},
+    {"name": "Customer: Scratch cards", "description": "Claiming delivered scratch cards (old card model)"},
     {"name": "Mediator", "description": "Cards in hand, dispatch, delivery, customers"},
     {"name": "Mediator: Wallet", "description": "Wallet, withdrawals and online top-ups"},
+    {"name": "Mediator: Partner", "description": "ID check, coupon packs, selling, earnings, payouts"},
+    {"name": "Payments", "description": "Confirming any payment (membership, packs, top-ups)"},
     {"name": "Notifications", "description": "In-app notifications and push devices"},
     {"name": "Website leads", "description": "Landing website forms"},
     {"name": "Admin: Mediators", "description": "Mediator accounts"},
@@ -164,6 +174,10 @@ for router in (
     users_router,
     customer_profile_router,
     profile_photo_router,
+    membership_router,
+    matching_router,
+    partner_router,
+    payer_router,
     customer_coupons_router,
     mediator_coupons_router,
     mediator_wallet_router,
@@ -175,6 +189,8 @@ for router in (
     admin_coupons_router,
     admin_wallet_router,
     admin_payments_router,
+    admin_partners_router,
+    payout_admin_router,
     admin_leads_router,
     reports_router,
     payments_webhook_router,

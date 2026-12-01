@@ -46,6 +46,7 @@ class CompleteSignupIn(CamelModel):
     role: Literal["CUSTOMER", "MEDIATOR"]
     name: Name
     email: Email | None = None
+    referral_code: str | None = Field(None, max_length=12, description="A mediator's referral code, if any")
 
     model_config = {
         "json_schema_extra": {

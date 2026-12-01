@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: Literal["development", "test", "production"] = "development"
     PORT: int = 4001
     CORS_ORIGINS: str = ""
+    SITE_URL: str = "https://haldimatrimony.com"
 
     DATABASE_URL: str
     DATABASE_SSL_ROOT_CERT: str = ""

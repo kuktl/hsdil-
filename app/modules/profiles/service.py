@@ -10,38 +10,34 @@ from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
 from app.modules.notifications.service import notify, notify_admins
 
+# What the app's six steps ask for before a profile can be submitted.
 REQUIRED = [
-    "surname",
     "name",
     "gender",
     "date_of_birth",
-    "birthplace",
     "height_cm",
-    "nakshatram",
-    "sign",
-    "complexion",
-    "rasi",
-    "fairness",
+    "mother_tongue",
     "marital_status",
     "religion",
     "caste",
-    "employed_at",
-    "qualification",
-    "annual_income",
-    "profession",
-    "current_address",
-    "father_name",
+    "city",
     "father_occupation",
-    "mother_name",
     "mother_occupation",
-    "siblings_count",
     "native_place",
-    "family_address",
+    "qualification",
+    "profession",
     "contact_phone",
-    "preference_1",
-    "preference_2",
 ]
-FIELDS = [*REQUIRED, "time_of_birth", "sub_caste", "gothram", "city", "siblings_details"]
+FIELDS = [
+    *REQUIRED,
+    "surname", "time_of_birth", "birthplace", "nakshatram", "rasi", "sign", "complexion", "fairness",
+    "sub_caste", "gothram", "employed_at", "annual_income", "current_address", "father_name", "mother_name",
+    "siblings_count", "siblings_details", "family_address", "preference_1", "preference_2", "profile_for",
+    "diet", "about", "family_type", "family_values", "contact_person", "education_field", "college", "dosham",
+    "hide_income", "horoscope_private", "blur_photos", "pref_age_min", "pref_age_max", "pref_height_min_cm",
+    "pref_height_max_cm", "pref_communities", "pref_locations", "pref_education", "pref_marital_status",
+]  # fmt: skip
+SWITCHES = ("hide_income", "horoscope_private", "blur_photos")
 MAX_PHOTOS = 5
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
@@ -102,8 +98,6 @@ def _photos(db: Session, profile_id: int) -> list[ProfilePhoto]:
 
 def missing_fields(p: CustomerProfile, photo_count: int, needs_terms: bool) -> list[str]:
     missing = [f for f in REQUIRED if getattr(p, f) in (None, "")]
-    if (p.siblings_count or 0) > 0 and not p.siblings_details:
-        missing.append("siblings_details")
     if photo_count == 0:
         missing.append("photos")
     if needs_terms and p.terms_accepted_at is None:
@@ -168,7 +162,7 @@ def update_profile(db: Session, p: CustomerProfile, changes: dict, by_admin: boo
     if not changes:
         return profile_dict(db, p)
     for field, value in changes.items():
-        setattr(p, field, value)
+        setattr(p, field, bool(value) if field in SWITCHES else value)
     if not by_admin:
         _back_to_review(p, "details edited")
     db.commit()
@@ -209,8 +203,6 @@ def submit(db: Session, p: CustomerProfile) -> dict:
 
 def admin_create(db: Session, admin_id: int, data: dict) -> dict:
     missing = [f for f in REQUIRED if data.get(f) in (None, "")]
-    if (data.get("siblings_count") or 0) > 0 and not data.get("siblings_details"):
-        missing.append("siblings_details")
     if missing:
         raise bad_request(
             "Some required fields are empty", [{"field": to_camel(f), "message": "Required"} for f in missing]
@@ -380,7 +372,9 @@ def delete_photo(db: Session, p: CustomerProfile, photo_id: int) -> dict:
 
 def read_photo(db: Session, viewer_id: int, viewer_role: str, profile_id: int, photo_id: int) -> tuple[bytes, str]:
     p = get_profile(db, profile_id)
-    if viewer_role != "ADMIN" and p.user_id != viewer_id:
+    # Customers can see live profiles' photos (the app blurs them when the owner asked for that).
+    visible = viewer_role == "ADMIN" or p.user_id == viewer_id or (viewer_role == "CUSTOMER" and p.status == "APPROVED")
+    if not visible:
         raise forbidden("You can't see this photo")
     photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.id == photo_id, ProfilePhoto.profile_id == p.id))
     data = storage.read(photo.storage_key) if photo else None

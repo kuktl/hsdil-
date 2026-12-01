@@ -23,6 +23,8 @@ PNG = b"\x89PNG\r\n\x1a\n"  # PNG signature
 FULL = {
     "surname": "Ginna",
     "name": "Bindhu Madhavi",
+    "motherTongue": "Telugu",
+    "city": "Hyderabad",
     "gender": "FEMALE",
     "dateOfBirth": "1998-03-14",
     "timeOfBirth": "06:45",
@@ -108,7 +110,7 @@ def main() -> int:
         and p["profileCode"].startswith("HP")
         and p["name"] == "Bindhu"
         and not p["isComplete"]
-        and {"surname", "dateOfBirth", "photos", "termsAccepted"} <= set(p["missingFields"]),
+        and {"gender", "dateOfBirth", "photos", "termsAccepted"} <= set(p["missingFields"]),
         d,
     )
     s, d = req("GET", "/me", cust)
@@ -228,7 +230,7 @@ def main() -> int:
     s, d = req("POST", "/admin/profiles", admin, json={"name": "Only A Name"})
     check(
         "Direct Upload with empty required fields is refused, listing them (400)",
-        s == 400 and len(d["error"]["details"]) > 20,
+        s == 400 and len(d["error"]["details"]) >= 12,
         d,
     )
     future_phone = phone()

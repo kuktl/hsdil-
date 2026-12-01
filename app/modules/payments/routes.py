@@ -15,10 +15,11 @@ from app.deps import CurrentUser, require_role
 from app.errors import bad_request, not_found
 from app.integrations import razorpay as gateway
 from app.logger import log
-from app.models import Payment, User, utcnow
+from app.models import Payment, User
 from app.modules.common import CamelModel
 from app.modules.coupons.schemas import Money
 from app.modules.notifications.service import notify
+from app.modules.payments import core
 from app.modules.wallet.service import credit_tx, wallet_summary
 from app.utils import Page, pagination
 
@@ -101,17 +102,16 @@ def _payment_dict(p: Payment, name: str | None = None) -> dict:
     }
 
 
-def _mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str) -> Payment:
-    p = db.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
-    if p.status == "PAID":
-        log.info("PAYMENTS", f"Top-up #{p.id} was already paid (confirmation again via {via}). Nothing to do.")
-        return p
-    p.status, p.paid_at, p.razorpay_payment_id, p.failure_reason = "PAID", utcnow(), razorpay_payment_id, None
-    credit_tx(db, p.mediator_id, p.amount, f"payment:{p.id}", f"Online top-up ({razorpay_payment_id})")
+def _credit_topup(db: Session, p: Payment) -> None:
+    credit_tx(db, p.mediator_id, p.amount, f"payment:{p.id}", f"Online top-up ({p.razorpay_payment_id})")
     notify(db, p.mediator_id, "WALLET_TOPUP", "Wallet topped up", f"₹{p.amount} was added to your wallet.")
-    db.commit()
-    log.success("PAYMENTS", f"Top-up #{p.id}: ₹{p.amount} paid by mediator #{p.mediator_id} (confirmed via {via})")
-    return p
+
+
+core.register("WALLET_TOPUP", _credit_topup)
+
+
+def _mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str) -> Payment:
+    return core.mark_paid(db, payment_id, razorpay_payment_id, via)
 
 
 mediator_router = APIRouter(prefix="/mediator/wallet/topups", tags=["Mediator: Wallet"])
@@ -219,9 +219,7 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
     if event.get("event") in ("payment.captured", "order.paid"):
         _mark_paid(db, p.id, entity.get("id", "unknown"), via="webhook")
     elif event.get("event") == "payment.failed" and p.status == "CREATED":
-        p.status, p.failure_reason = "FAILED", str(entity.get("error_description") or "Payment failed")[:255]
-        db.commit()
-        log.warn("PAYMENTS", f"Top-up #{p.id} failed: {p.failure_reason}")
+        core.mark_failed(db, p.id, str(entity.get("error_description") or "Payment failed"))
     return {"ok": True}
 
 
@@ -244,3 +242,98 @@ def all_payments(
     rows = db.execute(query.order_by(Payment.id.desc()).limit(page.limit).offset(page.offset)).all()
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     return {"data": [_payment_dict(p, n) for p, n in rows], "page": page.page, "limit": page.limit, "total": total}
+
+
+class PaymentStatusOut(CamelModel):
+    payment_id: int
+    purpose: str
+    status: str
+    amount: Decimal
+    order_ref: int | None
+    razorpay_payment_id: str | None
+    failure_reason: str | None
+    paid_at: datetime | None
+
+
+class FailIn(CamelModel):
+    reason: str = Field("Payment was cancelled", max_length=255)
+
+
+def _status(p: Payment) -> dict:
+    return {
+        "payment_id": p.id,
+        "purpose": p.purpose,
+        "status": p.status,
+        "amount": p.amount,
+        "order_ref": p.order_ref,
+        "razorpay_payment_id": p.razorpay_payment_id,
+        "failure_reason": p.failure_reason,
+        "paid_at": p.paid_at,
+    }
+
+
+payer_router = APIRouter(prefix="/payments", tags=["Payments"])
+payer_only = require_role("CUSTOMER", "MEDIATOR")
+
+
+def _own_payment(db: Session, payment_id: int, user_id: int) -> Payment:
+    p = db.scalar(select(Payment).where(Payment.id == payment_id, Payment.mediator_id == user_id))
+    if p is None:
+        raise not_found("Payment not found")
+    return p
+
+
+@payer_router.get("/{id}", response_model=PaymentStatusOut, summary="Where one of my payments stands")
+def payment_status(id: int, me: CurrentUser = Depends(payer_only), db: Session = Depends(get_db)):
+    return _status(_own_payment(db, id, me.id))
+
+
+@payer_router.post(
+    "/{id}/verify",
+    response_model=PaymentStatusOut,
+    summary="After paying: send Razorpay's order id, payment id and signature",
+)
+def verify_payment(id: int, data: VerifyIn, me: CurrentUser = Depends(payer_only), db: Session = Depends(get_db)):
+    p = _own_payment(db, id, me.id)
+    if data.order_id != p.razorpay_order_id or not gateway.signature_ok(data.order_id, data.payment_id, data.signature):
+        log.warn("PAYMENTS", f"Payment #{p.id}: the signature doesn't match. Nothing was given.")
+        raise bad_request(
+            "This payment couldn't be confirmed. If money was taken, it will be confirmed automatically "
+            "or refunded by Razorpay."
+        )
+    return _status(core.mark_paid(db, p.id, data.payment_id, via="app"))
+
+
+@payer_router.post("/{id}/cancel", response_model=PaymentStatusOut, summary="The payment screen was closed or failed")
+def cancel_payment(id: int, data: FailIn, me: CurrentUser = Depends(payer_only), db: Session = Depends(get_db)):
+    p = _own_payment(db, id, me.id)
+    return _status(core.mark_failed(db, p.id, data.reason))
+
+
+@payer_router.post(
+    "/{id}/fake-pay",
+    response_model=PaymentStatusOut,
+    summary="DEVELOPMENT ONLY: pretend the payment succeeded (or failed, with outcome=fail)",
+)
+def fake_payment(
+    id: int,
+    outcome: Literal["success", "fail"] = Query("success"),
+    me: CurrentUser = Depends(payer_only),
+    db: Session = Depends(get_db),
+):
+    if settings.PAYMENT_PROVIDER != "fake":
+        raise not_found("Not available")
+    p = _own_payment(db, id, me.id)
+    if outcome == "fail":
+        return _status(core.mark_failed(db, p.id, "Bank declined the payment (test)"))
+    payment_id = "pay_fake_" + secrets.token_hex(7)
+    return verify_payment(
+        id,
+        VerifyIn(
+            order_id=p.razorpay_order_id,
+            payment_id=payment_id,
+            signature=gateway.fake_signature(p.razorpay_order_id, payment_id),
+        ),
+        me,
+        db,
+    )

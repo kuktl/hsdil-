@@ -82,7 +82,7 @@ def otp_verify(data: OtpVerifyIn, db: Session = Depends(get_db)):
     },
 )
 def otp_complete_signup(data: CompleteSignupIn, db: Session = Depends(get_db)):
-    return otp.complete_signup(db, data.signup_token, data.role, data.name, data.email)
+    return otp.complete_signup(db, data.signup_token, data.role, data.name, data.email, data.referral_code)
 
 
 @router.post(

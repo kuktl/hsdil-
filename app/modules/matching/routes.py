@@ -1,0 +1,244 @@
+from datetime import datetime, time
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.deps import CurrentUser, require_role
+from app.modules.common import CamelModel
+from app.modules.matching import service
+from app.utils import Page, pagination
+
+InterestStatus = Literal["PENDING", "ACCEPTED", "DECLINED"]
+
+
+class MatchCard(CamelModel):
+    id: int
+    profile_code: str
+    name: str
+    age: int | None
+    height_cm: int | None
+    profession: str | None
+    city: str | None
+    caste: str | None
+    mother_tongue: str | None
+    verified: bool
+    is_new: bool
+    match_percent: int
+    preferences_met: int
+    preferences_checked: int
+    photo_url: str | None
+    photo_blurred: bool
+    shortlisted: bool
+    interest_sent: InterestStatus | None
+    interest_received: InterestStatus | None
+
+
+class MatchList(CamelModel):
+    data: list[MatchCard]
+    page: int
+    limit: int
+    total: int
+    new_today: int = 0
+
+
+class Contact(CamelModel):
+    state: Literal["UNLOCKED", "CAN_UNLOCK", "LOCKED", "LIMIT_REACHED"]
+    unlocked_by: Literal["INTEREST", "MEMBERSHIP"] | None
+    plan_name: str | None
+    used: int | None
+    limit: int | None = Field(description="null = unlimited (or no membership)")
+    phone: str | None
+    person: str | None
+
+
+class Preference(CamelModel):
+    age_min: int | None
+    age_max: int | None
+    height_min_cm: int | None
+    height_max_cm: int | None
+    communities: str | None
+    locations: str | None
+    education: str | None
+    marital_status: str | None
+    notes: str | None
+
+
+class ProfileView(MatchCard):
+    full_name: str
+    photos: list[str]
+    last_active_at: datetime | None
+    about: str | None
+    religion: str | None
+    marital_status: str | None
+    diet: str | None
+    education: str | None
+    education_field: str | None
+    college: str | None
+    employed_at: str | None
+    annual_income: str | None
+    income_hidden: bool
+    father_occupation: str | None
+    mother_occupation: str | None
+    siblings: str | None
+    native_place: str | None
+    family_type: str | None
+    family_values: str | None
+    horoscope_hidden: bool
+    rasi: str | None
+    nakshatram: str | None
+    gothram: str | None
+    dosham: str | None
+    time_of_birth: time | None
+    birthplace: str | None
+    preference: Preference
+    contact: Contact
+
+
+class InterestResult(CamelModel):
+    status: InterestStatus
+    message: str
+
+
+class InterestContact(CamelModel):
+    phone: str | None
+    person: str | None
+
+
+class InterestItem(CamelModel):
+    id: int
+    status: InterestStatus
+    direction: Literal["RECEIVED", "SENT"]
+    created_at: datetime
+    responded_at: datetime | None
+    profile: MatchCard
+    contact: InterestContact | None
+
+
+class InterestCounts(CamelModel):
+    received: int
+    sent: int
+    accepted: int
+
+
+class InterestList(CamelModel):
+    data: list[InterestItem]
+    page: int
+    limit: int
+    total: int
+    counts: InterestCounts
+
+
+class RespondIn(CamelModel):
+    decision: Literal["ACCEPTED", "DECLINED"]
+
+
+class ShortlistOut(CamelModel):
+    shortlisted: bool
+
+
+class BlockIn(CamelModel):
+    reason: str | None = Field(None, max_length=300)
+    report: bool = False
+
+
+class BlockOut(CamelModel):
+    blocked: bool
+
+
+router = APIRouter(tags=["Customer: Matches"])
+customer_only = require_role("CUSTOMER")
+
+
+def _csv(v: str | None) -> list[str]:
+    return [x.strip() for x in (v or "").split(",") if x.strip()]
+
+
+@router.get("/matches", response_model=MatchList, summary="Matches for me, best first")
+def matches(
+    tab: Literal["all", "new", "nearby", "shortlisted"] = Query("all"),
+    page: Page = Depends(pagination),
+    me: CurrentUser = Depends(customer_only),
+    db: Session = Depends(get_db),
+):
+    return {**service.matches(db, me.id, tab, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@router.get("/search", response_model=MatchList, summary="Search live profiles with filters")
+def search(
+    q: str | None = Query(None, max_length=60, description="Name, profile ID or profession"),
+    age_min: int | None = Query(None, alias="ageMin", ge=18, le=80),
+    age_max: int | None = Query(None, alias="ageMax", ge=18, le=80),
+    communities: str | None = Query(None, description="Comma separated, e.g. Reddy,Velama"),
+    locations: str | None = Query(None, description="Comma separated, e.g. Hyderabad,USA / NRI"),
+    education: str | None = Query(None, description="Comma separated: ENGINEERING, MEDICAL, MBA_CA, POST_GRADUATE"),
+    marital_status: str | None = Query(None, alias="maritalStatus", description="Comma separated"),
+    page: Page = Depends(pagination),
+    me: CurrentUser = Depends(customer_only),
+    db: Session = Depends(get_db),
+):
+    filters = {
+        "q": q,
+        "age_min": age_min,
+        "age_max": age_max,
+        "communities": [c for c in _csv(communities) if c.lower() != "any"],
+        "locations": _csv(locations),
+        "education": _csv(education),
+        "marital_status": _csv(marital_status),
+    }
+    return {**service.search(db, me.id, filters, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@router.get(
+    "/matches/{profile_id}",
+    response_model=ProfileView,
+    summary="A live profile (404 PROFILE_REMOVED when it's gone)",
+)
+def view(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.view(db, me.id, profile_id)
+
+
+@router.post(
+    "/matches/{profile_id}/contact",
+    response_model=Contact,
+    summary="Unlock the contact number (uses one contact from my plan)",
+)
+def unlock(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.unlock_contact(db, me.id, profile_id)
+
+
+@router.post("/matches/{profile_id}/interest", response_model=InterestResult, summary="Send an interest")
+def send_interest(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.send_interest(db, me.id, profile_id)
+
+
+@router.put("/matches/{profile_id}/shortlist", response_model=ShortlistOut, summary="Add to my shortlist")
+def add_shortlist(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.shortlist(db, me.id, profile_id, True)
+
+
+@router.delete("/matches/{profile_id}/shortlist", response_model=ShortlistOut, summary="Remove from my shortlist")
+def remove_shortlist(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.shortlist(db, me.id, profile_id, False)
+
+
+@router.post("/matches/{profile_id}/block", response_model=BlockOut, summary="Block (and optionally report) a profile")
+def block(profile_id: int, data: BlockIn, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.block(db, me.id, profile_id, data.reason, data.report)
+
+
+@router.get("/interests", response_model=InterestList, summary="Interests I received, sent, or that were accepted")
+def interests(
+    box: Literal["received", "sent", "accepted"] = Query("received"),
+    page: Page = Depends(pagination),
+    me: CurrentUser = Depends(customer_only),
+    db: Session = Depends(get_db),
+):
+    return {**service.interests(db, me.id, box, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@router.post("/interests/{id}/respond", response_model=InterestResult, summary="Accept or decline an interest")
+def respond(id: int, data: RespondIn, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.respond(db, me.id, id, data.decision)

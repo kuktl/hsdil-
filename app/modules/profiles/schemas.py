@@ -34,6 +34,12 @@ Gender = Literal["MALE", "FEMALE"]
 MaritalStatus = Literal["NEVER_MARRIED", "DIVORCED", "WIDOWED", "AWAITING_DIVORCE"]
 Religion = Literal["HINDU", "CHRISTIAN", "OTHERS"]
 ProfileStatus = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "HIDDEN"]
+ProfileFor = Literal["SELF", "SON", "DAUGHTER", "BROTHER", "SISTER", "RELATIVE"]
+Diet = Literal["VEGETARIAN", "EGGETARIAN", "NON_VEGETARIAN"]
+FamilyType = Literal["NUCLEAR", "JOINT"]
+FamilyValues = Literal["TRADITIONAL", "MODERATE", "LIBERAL"]
+EducationField = Literal["ENGINEERING", "MEDICAL", "MBA_CA", "POST_GRADUATE", "GRADUATE", "OTHER"]
+Dosham = Literal["NONE", "KUJA", "DONT_KNOW"]
 
 
 class ProfileFields(CamelModel):
@@ -71,6 +77,27 @@ class ProfileFields(CamelModel):
     contact_phone: Phone | None = None
     preference_1: Text1000 | None = None
     preference_2: Text1000 | None = None
+    profile_for: ProfileFor | None = None
+    mother_tongue: Short | None = None
+    diet: Diet | None = None
+    about: Text1000 | None = None
+    family_type: FamilyType | None = None
+    family_values: FamilyValues | None = None
+    contact_person: Text100 | None = Field(None, description='Who answers the contact number, e.g. "Mother · Lakshmi"')
+    education_field: EducationField | None = None
+    college: Text150 | None = None
+    dosham: Dosham | None = None
+    hide_income: bool | None = Field(None, description="Hide income from people without a membership")
+    horoscope_private: bool | None = Field(None, description="Horoscope only for families I accepted")
+    blur_photos: bool | None = Field(None, description="Blur my photos for people without a membership")
+    pref_age_min: int | None = Field(None, ge=18, le=80)
+    pref_age_max: int | None = Field(None, ge=18, le=80)
+    pref_height_min_cm: int | None = Field(None, ge=120, le=230)
+    pref_height_max_cm: int | None = Field(None, ge=120, le=230)
+    pref_communities: Text300 | None = Field(None, description="Comma separated, e.g. Reddy, Velama")
+    pref_locations: Text300 | None = Field(None, description="Comma separated, e.g. Hyderabad, USA / NRI")
+    pref_education: _text(200) | None = Field(None, description="Comma separated education fields")
+    pref_marital_status: Text100 | None = Field(None, description="Comma separated marital statuses")
 
     model_config = {
         "json_schema_extra": {

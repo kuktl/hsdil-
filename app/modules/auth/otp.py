@@ -13,6 +13,7 @@ from app.logger import log, mask_phone
 from app.models import OtpCode, User, utcnow
 from app.modules.auth.schemas import PublicUser
 from app.modules.auth.service import issue_session
+from app.modules.partners.service import link_referral
 from app.modules.users.service import create_user
 from app.security import SIGNUP_TOKEN_MINUTES, create_signup_token, hash_otp, otp_matches, read_signup_token
 
@@ -122,13 +123,17 @@ def verify_code(db: Session, phone: str, code: str) -> dict:
     return {"is_new_user": False, "user": PublicUser.model_validate(user), **tokens.model_dump()}
 
 
-def complete_signup(db: Session, signup_token: str, role: str, name: str, email: str | None) -> dict:
+def complete_signup(
+    db: Session, signup_token: str, role: str, name: str, email: str | None, referral_code: str | None = None
+) -> dict:
     try:
         phone = read_signup_token(signup_token)
     except jwt.PyJWTError:
         raise unauthorized("Sign-up time ran out. Please verify your number again.") from None
 
     user = create_user(db, role=role, name=name, phone=phone, email=email)
+    if role == "CUSTOMER":
+        link_referral(db, user, referral_code)
     log.success(
         "AUTH", f"New {role.lower()} signed up with OTP: {user.name} (user #{user.id}, phone {mask_phone(phone)})"
     )

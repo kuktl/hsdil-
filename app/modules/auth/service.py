@@ -19,6 +19,7 @@ from app.security import (
 
 
 def issue_session(db: Session, user: User) -> TokensOut:
+    user.last_active_at = utcnow()
     refresh_token = new_refresh_token()
     expires_at = datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_DAYS)
     db.add(RefreshToken(user_id=user.id, token_hash=hash_token(refresh_token), expires_at=expires_at))

@@ -11,12 +11,16 @@ from app.logger import log, mask_phone
 from app.models import User, Wallet
 from app.modules.auth.schemas import PublicUser
 from app.modules.auth.service import revoke_all_for_user
+from app.modules.membership.service import active_membership
+from app.modules.partners.service import get_partner, partner_code
 from app.modules.profiles.service import summary as profile_summary
 from app.modules.users.schemas import (
     CreateMediatorIn,
     MediatorList,
     MediatorRow,
+    MembershipBadge,
     MeOut,
+    PartnerBadge,
     ProfileOut,
     StatusIn,
     UserOut,
@@ -40,9 +44,18 @@ def me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_d
     if user.role == "MEDIATOR":
         wallet = db.scalar(select(Wallet).where(Wallet.user_id == user.id))
         result.wallet = WalletOut(balance=wallet.balance if wallet else Decimal("0.00"))
+        pp = get_partner(db, user)
+        db.commit()
+        result.partner = PartnerBadge(kyc_status=pp.kyc_status, partner_code=partner_code(user.id))
     if user.role == "CUSTOMER":
         profile = profile_summary(db, user.id)
         result.profile = ProfileOut.model_validate(profile) if profile else None
+        current = active_membership(db, user.id)
+        result.membership = (
+            MembershipBadge(plan_code=current[1].code, plan_name=current[1].name, ends_at=current[0].ends_at)
+            if current
+            else None
+        )
     return result
 
 

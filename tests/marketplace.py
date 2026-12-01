@@ -1,0 +1,411 @@
+"""End-to-end checks for the app's money and matching flows (fake payment provider):
+mediator sign-up and ID check, coupon packs, selling codes, customer membership with a
+coupon, the mediator's bonus and payouts, matches, interests, contacts, shortlist, blocking.
+
+Requires a running server:  python -m tests.marketplace
+Removes everything it created at the end.
+"""
+
+import contextlib
+import os
+import random
+import sys
+
+import httpx
+from dotenv import load_dotenv
+from sqlalchemy import text
+
+with contextlib.suppress(AttributeError):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+load_dotenv()
+BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
+client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+passed = failed = 0
+created_users: list[int] = []
+
+
+def check(name: str, ok: bool, info=None) -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+        print(f"  pass  {name}")
+    else:
+        failed += 1
+        print(f"  FAIL  {name}  {str(info)[:400] if info is not None else ''}")
+
+
+def req(method: str, path: str, token: str | None = None, **kw):
+    headers = kw.pop("headers", {})
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    r = client.request(method, path, headers=headers, **kw)
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, r
+
+
+def phone() -> str:
+    return random.choice("6789") + str(random.randint(100000000, 999999999))
+
+
+def sign_up(number: str, role: str, name: str, referral: str | None = None) -> tuple[str, int]:
+    s, sent = req("POST", "/auth/otp/send", json={"phone": number})
+    s, v = req("POST", "/auth/otp/verify", json={"phone": number, "code": sent["devCode"]})
+    body = {"signupToken": v["signupToken"], "role": role, "name": name}
+    if referral:
+        body["referralCode"] = referral
+    s, v = req("POST", "/auth/otp/complete-signup", json=body)
+    created_users.append(v["user"]["id"])
+    return v["accessToken"], v["user"]["id"]
+
+
+def live_profile(token: str, admin: str, fields: dict) -> int:
+    base = {
+        "name": "Test",
+        "heightCm": 165,
+        "motherTongue": "Telugu",
+        "maritalStatus": "NEVER_MARRIED",
+        "religion": "HINDU",
+        "caste": "Reddy",
+        "city": "Hyderabad",
+        "fatherOccupation": "Teacher",
+        "motherOccupation": "Homemaker",
+        "nativePlace": "Siddipet",
+        "qualification": "B.Tech",
+        "educationField": "ENGINEERING",
+        "profession": "Software Engineer",
+    }
+    s, d = req("PATCH", "/me/profile", token, json={**base, **fields})
+    assert s == 200, d
+    req("POST", "/me/profile/photos", token, files={"file": ("a.png", PNG, "image/png")})
+    req("POST", "/me/profile/accept-terms", token, json={"version": "2026-11"})
+    s, d = req("POST", "/me/profile/submit", token)
+    assert s == 200, d
+    pid = d["profile"]["id"]
+    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
+    assert s == 200, d
+    return pid
+
+
+def cleanup() -> None:
+    from app.database import engine
+
+    ids = list(created_users)
+    if not ids:
+        return
+    with engine.begin() as c:
+        profiles = tuple(
+            r[0] for r in c.execute(text("SELECT id FROM customer_profiles WHERE user_id = ANY(:u)"), {"u": ids})
+        )
+        p = list(profiles) or [0]
+        keys = [
+            r[0] for r in c.execute(text("SELECT storage_key FROM profile_photos WHERE profile_id = ANY(:p)"), {"p": p})
+        ]
+        keys += [
+            r[0]
+            for r in c.execute(
+                text(
+                    "SELECT id_proof_key FROM partner_profiles WHERE user_id = ANY(:u) " "AND id_proof_key IS NOT NULL"
+                ),
+                {"u": ids},
+            )
+        ]
+        for sql in (
+            "DELETE FROM contact_views WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
+            "DELETE FROM shortlists WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
+            "DELETE FROM profile_blocks WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
+            "DELETE FROM interests WHERE from_user_id = ANY(:u) OR to_profile_id = ANY(:p)",
+            "DELETE FROM memberships WHERE user_id = ANY(:u)",
+            "DELETE FROM partner_ledger WHERE mediator_id = ANY(:u)",
+            "DELETE FROM payouts WHERE mediator_id = ANY(:u)",
+            "DELETE FROM partner_coupons WHERE mediator_id = ANY(:u)",
+            "DELETE FROM pack_orders WHERE mediator_id = ANY(:u)",
+            "DELETE FROM partner_profiles WHERE user_id = ANY(:u)",
+            "DELETE FROM payments WHERE mediator_id = ANY(:u)",
+            "DELETE FROM profile_photos WHERE profile_id = ANY(:p)",
+            "DELETE FROM customer_profiles WHERE id = ANY(:p)",
+            "DELETE FROM notifications WHERE user_id = ANY(:u)",
+            "DELETE FROM wallet_transactions WHERE wallet_id IN (SELECT id FROM wallets WHERE user_id = ANY(:u))",
+            "DELETE FROM wallets WHERE user_id = ANY(:u)",
+            "DELETE FROM refresh_tokens WHERE user_id = ANY(:u)",
+            "UPDATE users SET referred_by_id = NULL WHERE referred_by_id = ANY(:u)",
+            "DELETE FROM users WHERE id = ANY(:u)",
+        ):
+            c.execute(text(sql), {"u": ids, "p": p})
+    from app.integrations import storage
+
+    for key in keys:
+        storage.delete(key)
+    print(f"\n  cleaned up {len(ids)} test accounts and everything they made")
+
+
+def main() -> int:
+    print(f"Testing the marketplace against {BASE}\n")
+    s, d = req(
+        "POST",
+        "/auth/login",
+        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
+    )
+    admin = d["accessToken"]
+
+    print("  -- Mediator sign-up and ID check --")
+    med, med_id = sign_up(phone(), "MEDIATOR", "Ramakrishna Kandula")
+    s, me = req("GET", "/partner/me", med)
+    check("new mediator starts unverified", s == 200 and me["kycStatus"] == "NOT_SUBMITTED", me)
+    check("partner code and referral link", me["partnerCode"] == f"MED-{med_id:04d}" and "/r/RK" in me["referralLink"])
+    s, cat = req("GET", "/partner/packs", med)
+    gold = next(t for t in cat["tiers"] if t["plan"]["code"] == "GOLD")
+    bureau = next(p for p in gold["packs"] if p["name"] == "Bureau")
+    check(
+        "Gold Bureau pack: 25 × ₹600, bonus ₹900",
+        bureau["size"] == 25 and bureau["unitPrice"] == "600.00" and gold["bonus"] == "900.00",
+        gold,
+    )
+    check("Pro pack shows its saving", next(p for p in gold["packs"] if p["name"] == "Pro")["savePercent"] == 29)
+    s, d = req("POST", "/partner/pack-orders", med, json={"packId": bureau["id"], "quantity": 1})
+    check("buying is blocked until the ID is verified", s == 403, d)
+    s, d = req(
+        "POST",
+        "/partner/registration",
+        med,
+        data={
+            "name": "Ramakrishna Kandula",
+            "businessName": "Sri Sai Bureau",
+            "city": "Karimnagar",
+            "idProofType": "AADHAAR",
+        },
+    )
+    check("registration needs an ID file", s == 400, d)
+    s, d = req(
+        "POST",
+        "/partner/registration",
+        med,
+        data={
+            "name": "Ramakrishna Kandula",
+            "businessName": "Sri Sai Bureau",
+            "city": "Karimnagar",
+            "idProofType": "AADHAAR",
+        },
+        files={"file": ("id.png", PNG, "image/png")},
+    )
+    check("registration sent: pending", s == 200 and d["kycStatus"] == "PENDING", d)
+    s, d = req("GET", "/admin/partners?status=PENDING", admin)
+    check("Admin sees the mediator waiting", any(p["userId"] == med_id for p in d["data"]), d)
+    s, d = req("GET", f"/admin/partners/{med_id}/id-proof", admin)
+    check("Admin can open the ID proof", s == 200)
+    s, d = req("POST", f"/admin/partners/{med_id}/kyc", admin, json={"decision": "VERIFIED"})
+    check("Admin verifies", s == 200 and d["kycStatus"] == "VERIFIED", d)
+
+    print("  -- Coupon packs --")
+    s, buy = req("POST", "/partner/pack-orders", med, json={"packId": bureau["id"], "quantity": 1, "method": "UPI"})
+    check("pack order: ₹15,000 + ₹2,700 GST = ₹17,700", s == 201 and buy["order"]["total"] == "17700.00", buy)
+    pay_id, order_id = buy["payment"]["paymentId"], buy["order"]["id"]
+    s, d = req("POST", f"/payments/{pay_id}/fake-pay?outcome=fail", med)
+    check("a failed payment is recorded", d["status"] == "FAILED", d)
+    s, d = req("GET", f"/partner/pack-orders/{order_id}", med)
+    check("the order shows failed, no codes", d["status"] == "FAILED" and d["sampleCodes"] == [], d)
+    s, retry = req("POST", f"/partner/pack-orders/{order_id}/retry", med, json={"method": "UPI"})
+    s, d = req("POST", f"/payments/{retry['paymentId']}/fake-pay", med)
+    check("retry paid", d["status"] == "PAID", d)
+    s, d = req("GET", f"/partner/pack-orders/{order_id}", med)
+    check(
+        "25 codes like HALDI-RK-XXXX",
+        d["status"] == "PAID" and d["couponCount"] == 25 and d["sampleCodes"][0].startswith("HALDI-RK-"),
+        d,
+    )
+    s, d = req("POST", f"/payments/{retry['paymentId']}/fake-pay", med)
+    s, lst = req("GET", "/partner/coupons?limit=100", med)
+    check("paying twice doesn't add codes twice", lst["counts"]["available"] == 25, lst["counts"])
+
+    print("  -- Selling --")
+    s, nxt = req("GET", "/partner/coupons/next?tier=GOLD", med)
+    code = nxt["coupon"]
+    sale = {"name": "Padma Velpula", "phone": "9948255310", "price": 1600, "via": "WHATSAPP"}
+    s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json=sale)
+    check("can't charge more than the coupon value", s == 400 and d["error"]["details"][0]["field"] == "price", d)
+    s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json={**sale, "price": 1000})
+    check("sold for ₹1,000 (profit ₹400)", s == 200 and d["status"] == "SOLD" and d["profit"] == "400.00", d)
+    s, other = req("GET", "/partner/coupons/next?tier=GOLD", med)
+    oid = other["coupon"]["id"]
+    req("POST", f"/partner/coupons/{oid}/sell", med, json={**sale, "name": "Anusha P", "price": 1200})
+    s, d = req("POST", f"/partner/coupons/{oid}/cancel-sale", med)
+    check("cancel a sale: back to available", s == 200 and d["status"] == "AVAILABLE", d)
+    s, d = req("GET", "/partner/families", med)
+    check("families list shows the sold code as pending", d["counts"]["pending"] == 1, d["counts"])
+
+    print("  -- Customer membership with the coupon --")
+    pp = req("GET", "/partner/me", med)[1]
+    groom, groom_id = sign_up(phone(), "CUSTOMER", "Karthik Velpula", referral=pp["referralCode"])
+    bride, bride_id = sign_up(phone(), "CUSTOMER", "Sravya Reddy")
+    s, d = req("GET", "/membership/plans", groom)
+    check("three plans", [p["code"] for p in d["data"]] == ["SILVER", "GOLD", "PLATINUM"], d)
+    s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": "HALDI-XX-0000"})
+    check("a wrong code is explained", s == 400 and "isn't valid" in d["error"]["message"], d)
+    s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "SILVER", "couponCode": code["code"]})
+    check("a Gold coupon doesn't work on Silver", s == 400 and "Gold" in d["error"]["message"], d)
+    s, q = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": code["code"].lower()})
+    check(
+        "Gold with coupon: 7,999 − 1,500 + 1,170 GST = 7,669",
+        s == 200
+        and q["total"] == "7669.00"
+        and q["gst"] == "1170.00"
+        and q["coupon"]["mediatorName"] == "Ramakrishna Kandula",
+        q,
+    )
+    s, co = req(
+        "POST", "/me/membership/checkout", groom, json={"planCode": "GOLD", "couponCode": code["code"], "method": "UPI"}
+    )
+    check("checkout creates the order", s == 201 and co["order"]["amount"] == "7669.00", co)
+    s, d = req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", groom)
+    s, o = req("GET", f"/me/membership/orders/{co['membershipId']}", groom)
+    check("paid: membership active with a transaction id", o["status"] == "ACTIVE" and o["transactionId"], o)
+    s, mine = req("GET", "/me/membership", groom)
+    check(
+        "my membership: Gold, 60 contacts, coupon listed",
+        mine["active"]["plan"]["code"] == "GOLD"
+        and mine["coupons"][0]["code"] == code["code"]
+        and mine["coupons"][0]["saved"] == "1500.00",
+        mine,
+    )
+    s, me = req("GET", "/me", groom)
+    check("/me shows the Gold badge", me["membership"]["planCode"] == "GOLD", me)
+    s, d = req("POST", "/me/membership/quote", bride, json={"planCode": "GOLD", "couponCode": code["code"]})
+    check("a used coupon can't be used again", s == 400 and "already been used" in d["error"]["message"], d)
+
+    print("  -- Mediator bonus, earnings, payouts --")
+    s, dash = req("GET", "/partner/dashboard", med)
+    check(
+        "dashboard: ₹1,000 sale + ₹900 bonus this month, ₹900 withdrawable",
+        dash["earnedThisMonth"] == "1900.00" and dash["withdrawable"] == "900.00" and dash["redeemed"] == 1,
+        dash,
+    )
+    check("recent activity starts with the bonus", dash["recent"][0]["kind"] == "BONUS", dash["recent"][:1])
+    s, e = req("GET", "/partner/earnings", med)
+    check("earnings by month", e["total"] == "1900.00" and e["months"][-1]["amount"] == "1900.00", e)
+    s, d = req("POST", "/partner/payouts", med)
+    check("payout needs a bank account", s == 400 and "bank" in d["error"]["message"], d)
+    s, d = req(
+        "PUT",
+        "/partner/bank",
+        med,
+        json={"holder": "Ramakrishna K", "bankName": "SBI", "ifsc": "sbin0004821", "accountNumber": "30214567821"},
+    )
+    check("bank saved and masked", s == 200 and d["bank"]["label"] == "SBI ••••7821", d)
+    s, po = req("POST", "/partner/payouts", med)
+    check("payout of ₹900 requested", s == 201 and po["amount"] == "900.00" and po["status"] == "REQUESTED", po)
+    s, d = req("POST", "/partner/payouts", med)
+    check("nothing left to withdraw", s == 400, d)
+    s, d = req("POST", f"/admin/payouts/{po['id']}", admin, json={"status": "FAILED", "reason": "Account closed"})
+    s, e = req("GET", "/partner/earnings", med)
+    check("failed payout returns the money", e["withdrawable"] == "900.00" and e["lastPayout"]["status"] == "FAILED", e)
+    s, po2 = req("POST", "/partner/payouts", med)
+    s, d = req("POST", f"/admin/payouts/{po2['id']}", admin, json={"status": "PAID", "utr": "UTR123"})
+    check("Admin marks it paid", s == 200 and d["status"] == "PAID", d)
+
+    print("  -- Matches, contacts, interests --")
+    s, d = req("GET", "/matches", groom)
+    check("matches need a profile with gender", s == 409 and d["error"]["code"] == "PROFILE_INCOMPLETE", d)
+    gp = live_profile(
+        groom,
+        admin,
+        {
+            "name": "Karthik",
+            "surname": "Velpula",
+            "gender": "MALE",
+            "dateOfBirth": "1997-08-14",
+            "prefAgeMin": 24,
+            "prefAgeMax": 30,
+            "prefCommunities": "Reddy, Velama",
+            "prefLocations": "Hyderabad",
+        },
+    )
+    bp = live_profile(
+        bride,
+        admin,
+        {
+            "name": "Sravya",
+            "surname": "Reddy",
+            "gender": "FEMALE",
+            "dateOfBirth": "2000-03-02",
+            "contactPerson": "Mother · Lakshmi",
+            "hideIncome": True,
+            "annualIncome": "12-18 LPA",
+            "horoscopePrivate": True,
+            "rasi": "Kanya",
+        },
+    )
+    s, d = req("GET", "/matches?limit=100", groom)
+    card = next((c for c in d["data"] if c["id"] == bp), None)
+    check("the bride is in the groom's matches", s == 200 and card is not None, d)
+    check("match percent from preferences", card and card["matchPercent"] >= 80 and card["name"] == "Sravya R.", card)
+    s, d = req("GET", "/search?communities=Reddy&ageMin=24&ageMax=30&locations=Hyderabad&limit=100", groom)
+    check("search with filters finds her", any(c["id"] == bp for c in d["data"]), d)
+    s, d = req("GET", "/search?communities=Kamma&limit=100", groom)
+    check("a filter that doesn't fit leaves her out", all(c["id"] != bp for c in d["data"]))
+    s, v = req("GET", f"/matches/{bp}", groom)
+    check(
+        "profile view: contact can be unlocked (0 of 60)",
+        v["contact"]["state"] == "CAN_UNLOCK" and v["contact"]["limit"] == 60 and v["contact"]["phone"] is None,
+        v.get("contact"),
+    )
+    check(
+        "members see hidden income; private horoscope stays hidden",
+        v["annualIncome"] == "12-18 LPA" and v["horoscopeHidden"] and v["rasi"] is None,
+        v,
+    )
+    s, c = req("POST", f"/matches/{bp}/contact", groom)
+    check("unlocked: number and who answers", c["state"] == "UNLOCKED" and c["person"] == "Mother · Lakshmi", c)
+    s, v = req("GET", f"/matches/{gp}", bride)
+    check("non-member: contact locked", v["contact"]["state"] == "LOCKED", v.get("contact"))
+    s, d = req("POST", f"/matches/{gp}/interest", bride)
+    check("non-member can't send interests", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
+    s, d = req("POST", f"/matches/{bp}/interest", groom)
+    check("groom sends an interest", s == 200 and d["status"] == "PENDING", d)
+    s, d = req("GET", "/interests?box=received", bride)
+    item = d["data"][0] if d.get("data") else {}
+    check("bride received it", d["counts"]["received"] == 1 and item.get("profile", {}).get("id") == gp, d)
+    s, d = req("POST", f"/interests/{item['id']}/respond", bride, json={"decision": "ACCEPTED"})
+    check("bride accepts", d["status"] == "ACCEPTED", d)
+    s, v = req("GET", f"/matches/{gp}", bride)
+    check(
+        "accepted interest unlocks contacts for both",
+        v["contact"]["state"] == "UNLOCKED" and v["contact"]["unlockedBy"] == "INTEREST",
+        v.get("contact"),
+    )
+    s, v = req("GET", f"/matches/{bp}", groom)
+    check("...and shows her horoscope now", v["rasi"] == "Kanya", v.get("rasi"))
+    s, d = req("GET", "/me/notifications?page=1&limit=10", groom)
+    check("groom was told", any(n["kind"] == "INTEREST_ACCEPTED" for n in d["data"]), d)
+    s, d = req("GET", "/interests?box=accepted", groom)
+    check("accepted tab with the number", d["counts"]["accepted"] == 1 and d["data"][0]["contact"]["phone"], d)
+    s, d = req("GET", "/me/membership", groom)
+    check(
+        "usage counted: 1 interest, 1 contact", d["active"]["interestsUsed"] == 1 and d["active"]["contactsUsed"] == 1
+    )
+
+    print("  -- Shortlist and blocking --")
+    req("PUT", f"/matches/{bp}/shortlist", groom)
+    s, d = req("GET", "/matches?tab=shortlisted", groom)
+    check("shortlisted tab", [c["id"] for c in d["data"]] == [bp] and d["data"][0]["shortlisted"], d)
+    req("DELETE", f"/matches/{bp}/shortlist", groom)
+    s, d = req("GET", "/matches?tab=shortlisted", groom)
+    check("removed from shortlist", d["data"] == [], d)
+    s, d = req("POST", f"/matches/{bp}/block", groom, json={"reason": "Test", "report": True})
+    s, d = req("GET", f"/matches/{bp}", groom)
+    check("a blocked profile is gone for me", s == 404 and d["error"]["code"] == "PROFILE_REMOVED", d)
+
+    s, d = req("GET", "/partner/me", med)
+    check("mediator stats: 1 sold, 1 family joined", d["couponsSold"] == 1 and d["familiesJoined"] == 1, d)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        cleanup()
+    print(f"\n{passed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)

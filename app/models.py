@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -66,6 +67,8 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(Enum("ACTIVE", "BLOCKED", name="status"), nullable=False, default="ACTIVE")
     created_by_id: Mapped[int | None] = mapped_column(Integer)
+    referred_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    last_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = updated_at()
 
@@ -154,6 +157,28 @@ class CustomerProfile(Base):
 
     preference_1: Mapped[str | None] = mapped_column(String(1000))
     preference_2: Mapped[str | None] = mapped_column(String(1000))
+
+    profile_for: Mapped[str | None] = mapped_column(String(10))
+    mother_tongue: Mapped[str | None] = mapped_column(String(50))
+    diet: Mapped[str | None] = mapped_column(String(20))
+    about: Mapped[str | None] = mapped_column(String(1000))
+    family_type: Mapped[str | None] = mapped_column(String(10))
+    family_values: Mapped[str | None] = mapped_column(String(12))
+    contact_person: Mapped[str | None] = mapped_column(String(100))
+    education_field: Mapped[str | None] = mapped_column(String(20))
+    college: Mapped[str | None] = mapped_column(String(150))
+    dosham: Mapped[str | None] = mapped_column(String(20))
+    hide_income: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    horoscope_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    blur_photos: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    pref_age_min: Mapped[int | None] = mapped_column(Integer)
+    pref_age_max: Mapped[int | None] = mapped_column(Integer)
+    pref_height_min_cm: Mapped[int | None] = mapped_column(Integer)
+    pref_height_max_cm: Mapped[int | None] = mapped_column(Integer)
+    pref_communities: Mapped[str | None] = mapped_column(String(300))
+    pref_locations: Mapped[str | None] = mapped_column(String(300))
+    pref_education: Mapped[str | None] = mapped_column(String(200))
+    pref_marital_status: Mapped[str | None] = mapped_column(String(100))
 
     terms_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     terms_version: Mapped[str | None] = mapped_column(String(20))
@@ -269,7 +294,10 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # The payer: a mediator for top-ups and coupon packs, a customer for memberships.
     mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    order_ref: Mapped[int | None] = mapped_column(Integer)
+    method: Mapped[str | None] = mapped_column(String(12))
     purpose: Mapped[str] = mapped_column(
         String(20), nullable=False, default="WALLET_TOPUP", server_default="WALLET_TOPUP"
     )
@@ -315,3 +343,183 @@ class Lead(Base):
     note: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = updated_at()
+
+
+class MembershipPlan(Base):
+    __tablename__ = "membership_plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(12), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(30), nullable=False)
+    months: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    interest_limit: Mapped[int | None] = mapped_column(Integer)
+    contact_limit: Mapped[int | None] = mapped_column(Integer)
+    horoscope_limit: Mapped[int | None] = mapped_column(Integer)
+    features: Mapped[str] = mapped_column(String(200), nullable=False)
+    popular: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    # What a mediator coupon of this tier takes off, and the bonus the mediator earns when it's used.
+    coupon_discount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    redeem_bonus: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class PartnerProfile(Base):
+    __tablename__ = "partner_profiles"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    business_name: Mapped[str | None] = mapped_column(String(150))
+    city: Mapped[str | None] = mapped_column(String(100))
+    kyc_status: Mapped[str] = mapped_column(String(14), nullable=False, default="NOT_SUBMITTED")
+    kyc_note: Mapped[str | None] = mapped_column(String(255))
+    id_proof_key: Mapped[str | None] = mapped_column(String(200))
+    id_proof_type: Mapped[str | None] = mapped_column(String(30))
+    kyc_submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    kyc_decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    bank_holder: Mapped[str | None] = mapped_column(String(100))
+    bank_name: Mapped[str | None] = mapped_column(String(60))
+    bank_ifsc: Mapped[str | None] = mapped_column(String(11))
+    bank_account: Mapped[str | None] = mapped_column(String(20))
+    referral_code: Mapped[str] = mapped_column(String(12), nullable=False, unique=True)
+    created_at: Mapped[datetime] = created_at()
+    updated_at: Mapped[datetime] = updated_at()
+
+
+class CouponPack(Base):
+    __tablename__ = "coupon_packs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("membership_plans.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(30), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    badge: Mapped[str | None] = mapped_column(String(20))
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class PackOrder(Base):
+    __tablename__ = "pack_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    pack_id: Mapped[int] = mapped_column(ForeignKey("coupon_packs.id"), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    coupon_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    gst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="CREATED")
+    paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
+
+
+class PartnerCoupon(Base):
+    __tablename__ = "partner_coupons"
+    __table_args__ = (Index("partner_coupons_mediator_status_idx", "mediator_id", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)
+    mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("membership_plans.id"), nullable=False)
+    order_id: Mapped[int] = mapped_column(ForeignKey("pack_orders.id"), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="AVAILABLE")
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    sold_to_name: Mapped[str | None] = mapped_column(String(100))
+    sold_to_phone: Mapped[str | None] = mapped_column(String(15))
+    sold_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    shared_via: Mapped[str | None] = mapped_column(String(10))
+    sold_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    redeemed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    redeemed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("membership_plans.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    discount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    gst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    coupon_id: Mapped[int | None] = mapped_column(ForeignKey("partner_coupons.id"))
+    starts_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ends_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
+
+
+class PartnerLedger(Base):
+    __tablename__ = "partner_ledger"
+    __table_args__ = (Index("partner_ledger_mediator_created_idx", "mediator_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # SALE / SALE_UNDONE (money the family paid the mediator), BONUS (Haldi pays, withdrawable),
+    # PACK (coupon pack bought), PAYOUT / PAYOUT_FAILED (bonus money sent to the bank).
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    reference: Mapped[str] = mapped_column(String(60), nullable=False, unique=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    detail: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = created_at()
+
+
+class Payout(Base):
+    __tablename__ = "payouts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="REQUESTED")
+    bank_label: Mapped[str] = mapped_column(String(80), nullable=False)
+    expected_on: Mapped[date] = mapped_column(Date, nullable=False)
+    utr: Mapped[str | None] = mapped_column(String(40))
+    failure_reason: Mapped[str | None] = mapped_column(String(255))
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
+
+
+class Interest(Base):
+    __tablename__ = "interests"
+    __table_args__ = (UniqueConstraint("from_user_id", "to_profile_id", name="interest_once"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    from_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    to_profile_id: Mapped[int] = mapped_column(
+        ForeignKey("customer_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
+    responded_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = created_at()
+
+
+class Shortlist(Base):
+    __tablename__ = "shortlists"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = created_at()
+
+
+class ContactView(Base):
+    __tablename__ = "contact_views"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True)
+    membership_id: Mapped[int | None] = mapped_column(ForeignKey("memberships.id"))
+    created_at: Mapped[datetime] = created_at()
+
+
+class ProfileBlock(Base):
+    __tablename__ = "profile_blocks"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True)
+    reason: Mapped[str | None] = mapped_column(String(300))
+    reported: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = created_at()

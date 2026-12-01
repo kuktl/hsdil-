@@ -18,10 +18,23 @@ class ProfileOut(CamelModel):
     is_complete: bool
 
 
+class MembershipBadge(CamelModel):
+    plan_code: str
+    plan_name: str
+    ends_at: datetime
+
+
+class PartnerBadge(CamelModel):
+    kyc_status: str
+    partner_code: str
+
+
 class MeOut(CamelModel):
     user: PublicUser
     wallet: WalletOut | None = None
     profile: ProfileOut | None = None
+    membership: MembershipBadge | None = None
+    partner: PartnerBadge | None = None
 
 
 class CreateMediatorIn(CamelModel):
