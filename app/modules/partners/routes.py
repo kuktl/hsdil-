@@ -175,7 +175,7 @@ class RetryIn(CamelModel):
     method: Method | None = None
 
 
-class CouponOut(CamelModel):
+class PartnerCouponOut(CamelModel):
     id: int
     code: str
     tier: str
@@ -196,7 +196,7 @@ class CouponOut(CamelModel):
     bought_at: datetime
 
 
-class CouponDetail(CouponOut):
+class CouponDetail(PartnerCouponOut):
     pack_name: str | None
 
 
@@ -209,7 +209,7 @@ class CouponCounts(CamelModel):
 
 
 class CouponList(CamelModel):
-    data: list[CouponOut]
+    data: list[PartnerCouponOut]
     page: int
     limit: int
     total: int
@@ -217,7 +217,7 @@ class CouponList(CamelModel):
 
 
 class NextCoupon(CamelModel):
-    coupon: CouponOut | None
+    coupon: PartnerCouponOut | None
 
 
 class SellIn(CamelModel):
@@ -234,7 +234,7 @@ class FamilyCounts(CamelModel):
 
 
 class FamilyList(CamelModel):
-    data: list[CouponOut]
+    data: list[PartnerCouponOut]
     page: int
     limit: int
     total: int
@@ -385,14 +385,14 @@ def coupon(id: int, me: CurrentUser = Depends(mediator_only), db: Session = Depe
     return service.coupon_detail(db, me.id, id)
 
 
-@router.post("/coupons/{id}/sell", response_model=CouponOut, summary="Mark a code as sold to a family")
+@router.post("/coupons/{id}/sell", response_model=PartnerCouponOut, summary="Mark a code as sold to a family")
 def sell(id: int, data: SellIn, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
     return service.sell(db, me.id, id, data.name, data.phone, data.price, data.via)
 
 
 @router.post(
     "/coupons/{id}/cancel-sale",
-    response_model=CouponOut,
+    response_model=PartnerCouponOut,
     summary="Undo a sale that wasn't used yet: the code goes back to Available",
 )
 def cancel_sale(id: int, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
