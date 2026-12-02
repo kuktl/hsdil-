@@ -10,6 +10,7 @@ import contextlib
 import os
 import random
 import sys
+from decimal import Decimal
 
 import httpx
 from dotenv import load_dotenv
@@ -320,6 +321,8 @@ def main() -> int:
             "prefAgeMax": 30,
             "prefCommunities": "Reddy, Velama",
             "prefLocations": "Hyderabad",
+            "nakshatram": "Rohini",
+            "rasi": "Vrishabha",
         },
     )
     bp = live_profile(
@@ -335,6 +338,7 @@ def main() -> int:
             "annualIncome": "12-18 LPA",
             "horoscopePrivate": True,
             "rasi": "Kanya",
+            "nakshatram": "Hastham",
         },
     )
     s, d = req("GET", "/matches?limit=100", groom)
@@ -399,6 +403,68 @@ def main() -> int:
 
     s, d = req("GET", "/partner/me", med)
     check("mediator stats: 1 sold, 1 family joined", d["couponsSold"] == 1 and d["familiesJoined"] == 1, d)
+
+    print("  -- Horoscope, browser checkout, admin --")
+    s, d = req("GET", "/search?limit=100&communities=Reddy", bride)
+    gp_card = next((c for c in d.get("data", []) if c["id"] == gp), None)
+    check(
+        "gunas out of 36 on the card",
+        gp_card is not None and gp_card["gunas"] is not None and 0 <= gp_card["gunas"] <= 36,
+        gp_card,
+    )
+    g = gp_card["gunas"] if gp_card else 0
+    s, d = req("GET", f"/search?limit=100&minGunas={int(g) + 1}", bride)
+    check("min-gunas filter leaves out a weaker match", all(c["id"] != gp for c in d["data"]), d)
+    s, d = req("GET", f"/search?limit=100&minGunas={max(1, int(g))}", bride)
+    check("...and keeps a strong enough one", any(c["id"] == gp for c in d["data"]), d)
+
+    s, co = req("POST", "/me/membership/checkout", bride, json={"planCode": "SILVER", "method": "UPI"})
+    pid = co["order"]["paymentId"]
+    s, link = req("POST", f"/payments/{pid}/checkout-link", bride, json={"returnUrl": "haldi://payment"})
+    check("checkout link issued", s == 200 and "/checkout?t=" in link["url"], link)
+    page_res = httpx.get(link["url"], timeout=30)
+    check(
+        "payment page opens without a login",
+        page_res.status_code == 200 and "Haldi membership" in page_res.text,
+        page_res.status_code,
+    )
+    token = link["url"].split("t=")[1].split("&")[0]
+    s, d = req("POST", f"/payments/{pid}/checkout-complete", json={"token": token + "x", "outcome": "paid"})
+    check("a tampered link is refused", s == 401, d)
+    s, d = req("POST", f"/payments/{pid}/checkout-complete", json={"token": token, "outcome": "paid"})
+    check("paying on the page activates the membership", d.get("status") == "PAID", d)
+    s, me = req("GET", "/me", bride)
+    check("bride is now a Silver member", (me.get("membership") or {}).get("planCode") == "SILVER", me)
+    s, d = req("POST", f"/payments/{pid}/checkout-link", bride, json={"returnUrl": "haldi://payment"})
+    check("no new link for a finished payment", s == 400, d)
+
+    s, d = req("GET", "/admin/business/overview", admin)
+    check(
+        "admin overview counts memberships and coupons",
+        s == 200 and d["memberships"]["sold"] >= 2 and d["coupons"]["redeemed"] >= 1,
+        d,
+    )
+    s, d = req("GET", "/admin/business/monthly?months=3", admin)
+    check("monthly figures", s == 200 and len(d["data"]) == 3 and d["data"][-1]["membershipsSold"] >= 2, d)
+    s, d = req("GET", "/admin/business/mediators?q=Ramakrishna", admin)
+    row = next((r for r in d["data"] if r["id"] == med_id), {})
+    check(
+        "mediator figures",
+        row.get("codesBought") == 25 and row.get("redeemed") == 1 and row.get("paidOut") == "900.00",
+        row,
+    )
+    s, d = req("GET", f"/admin/partner-coupons?mediatorId={med_id}&status=REDEEMED", admin)
+    check("admin sees the redeemed code", d["total"] == 1 and d["data"][0]["code"] == code["code"], d)
+    s, d = req("GET", "/admin/memberships?q=Karthik", admin)
+    check("admin sees the groom's membership", any(m["customerId"] == groom_id for m in d["data"]), d)
+    s, plans = req("GET", "/admin/plans", admin)
+    silver = next(p for p in plans["data"] if p["code"] == "SILVER")
+    s, d = req("PATCH", "/admin/plans/SILVER", admin, json={"price": float(silver["price"]) + 1})
+    new_silver = next(p for p in d["data"] if p["code"] == "SILVER")
+    check("admin changes a plan price", Decimal(new_silver["price"]) == Decimal(silver["price"]) + 1, new_silver)
+    req("PATCH", "/admin/plans/SILVER", admin, json={"price": float(silver["price"])})
+    res = client.get("/admin/business/export/coupons.csv", headers={"Authorization": f"Bearer {admin}"})
+    check("coupons CSV", res.status_code == 200 and code["code"] in res.text)
     return 0
 
 

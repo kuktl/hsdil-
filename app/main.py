@@ -13,6 +13,7 @@ from app.database import engine
 from app.errors import register_error_handlers
 from app.logger import bold, cyan, gray, green, log, red, yellow
 from app.modules.auth.routes import router as auth_router
+from app.modules.business.routes import router as business_router
 from app.modules.coupons.routes import admin_router as admin_coupons_router
 from app.modules.coupons.routes import customer_router as customer_coupons_router
 from app.modules.coupons.routes import mediator_router as mediator_coupons_router
@@ -24,6 +25,7 @@ from app.modules.notifications.routes import router as notifications_router
 from app.modules.partners.routes import admin_router as admin_partners_router
 from app.modules.partners.routes import payout_admin_router
 from app.modules.partners.routes import router as partner_router
+from app.modules.payments.checkout_page import router as checkout_page_router
 from app.modules.payments.routes import admin_router as admin_payments_router
 from app.modules.payments.routes import mediator_router as mediator_topups_router
 from app.modules.payments.routes import payer_router
@@ -63,7 +65,8 @@ TAGS = [
     {"name": "Admin: Coupons", "description": "Batches, printing and assignment"},
     {"name": "Admin: Wallets", "description": "Company wallet, mediator wallets, payments"},
     {"name": "Admin: Website leads", "description": "Lead follow-up"},
-    {"name": "Admin: Reports", "description": "Dashboard figures and CSV exports"},
+    {"name": "Admin: Business", "description": "Memberships, plans, coupon packs, mediator figures"},
+    {"name": "Admin: Reports", "description": "Old scratch-card figures and CSV exports"},
     {"name": "Payments: Razorpay webhook", "description": "Called by Razorpay"},
 ]
 
@@ -178,6 +181,7 @@ for router in (
     matching_router,
     partner_router,
     payer_router,
+    checkout_page_router,
     customer_coupons_router,
     mediator_coupons_router,
     mediator_wallet_router,
@@ -190,6 +194,7 @@ for router in (
     admin_wallet_router,
     admin_payments_router,
     admin_partners_router,
+    business_router,
     payout_admin_router,
     admin_leads_router,
     reports_router,

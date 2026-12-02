@@ -27,6 +27,7 @@ class MatchCard(CamelModel):
     verified: bool
     is_new: bool
     match_percent: int
+    gunas: float | None = Field(description="Horoscope match out of 36 (null when a birth star is missing)")
     preferences_met: int
     preferences_checked: int
     photo_url: str | None
@@ -175,6 +176,9 @@ def search(
     locations: str | None = Query(None, description="Comma separated, e.g. Hyderabad,USA / NRI"),
     education: str | None = Query(None, description="Comma separated: ENGINEERING, MEDICAL, MBA_CA, POST_GRADUATE"),
     marital_status: str | None = Query(None, alias="maritalStatus", description="Comma separated"),
+    min_gunas: int | None = Query(
+        None, alias="minGunas", ge=1, le=36, description="Only horoscopes matching this well"
+    ),
     page: Page = Depends(pagination),
     me: CurrentUser = Depends(customer_only),
     db: Session = Depends(get_db),
@@ -187,6 +191,7 @@ def search(
         "locations": _csv(locations),
         "education": _csv(education),
         "marital_status": _csv(marital_status),
+        "min_gunas": min_gunas,
     }
     return {**service.search(db, me.id, filters, page.limit, page.offset), "page": page.page, "limit": page.limit}
 

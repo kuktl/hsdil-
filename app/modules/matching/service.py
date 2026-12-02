@@ -15,6 +15,7 @@ from app.models import (
     User,
     utcnow,
 )
+from app.modules.matching import horoscope
 from app.modules.membership.service import active_membership, usage
 from app.modules.notifications.service import notify, notify_admins
 
@@ -189,6 +190,7 @@ def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[Cu
                 "verified": True,
                 "is_new": bool(p.approved_at and p.approved_at >= new_since),
                 "match_percent": pct,
+                "gunas": horoscope.for_pair(viewer, p),
                 "preferences_met": met,
                 "preferences_checked": total,
                 "photo_url": _photo_url(p.id, photos.get(p.id)),
@@ -256,8 +258,16 @@ def search(db: Session, user_id: int, f: dict, limit: int, offset: int) -> dict:
         query = query.where(CustomerProfile.education_field.in_(f["education"]))
     if f.get("marital_status"):
         query = query.where(CustomerProfile.marital_status.in_(f["marital_status"]))
+    ordered = query.order_by(CustomerProfile.approved_at.desc().nullslast())
+    if f.get("min_gunas"):
+        pool = [
+            p
+            for p in db.scalars(ordered.limit(CANDIDATE_POOL))
+            if (horoscope.for_pair(viewer, p) or 0) >= f["min_gunas"]
+        ]
+        return {"data": _cards(db, viewer, user_id, pool[offset : offset + limit], member), "total": len(pool)}
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = list(db.scalars(query.order_by(CustomerProfile.approved_at.desc().nullslast()).limit(limit).offset(offset)))
+    rows = list(db.scalars(ordered.limit(limit).offset(offset)))
     return {"data": _cards(db, viewer, user_id, rows, member), "total": total}
 
 
