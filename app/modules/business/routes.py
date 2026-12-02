@@ -204,7 +204,7 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
     return {"data": out}
 
 
-def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = None):
+def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = None, user_id: int | None = None):
     now = utcnow()
     codes = (
         select(
@@ -261,6 +261,8 @@ def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = 
         .outerjoin(paid, paid.c.mid == User.id)
         .where(User.role == "MEDIATOR")
     )
+    if user_id is not None:
+        query = query.where(User.id == user_id)
     if q:
         like = f"%{q.strip()}%"
         query = query.where(
@@ -302,6 +304,22 @@ def mediators(
 ):
     rows, total = _mediator_rows(db, page.limit, page.offset, q)
     return {"data": rows, "page": page.page, "limit": page.limit, "total": total}
+
+
+@router.get("/business/mediators/{id}", summary="One mediator's figures")
+def one_mediator(id: int, _: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    rows, _total = _mediator_rows(db, 1, 0, user_id=id)
+    if not rows:
+        raise not_found("Mediator not found")
+    pp = db.get(PartnerProfile, id)
+    return {
+        **rows[0],
+        "partnerCode": f"MED-{id:04d}",
+        "kycNote": pp.kyc_note if pp else None,
+        "idProofType": pp.id_proof_type if pp else None,
+        "bankLabel": f"{pp.bank_name or 'Bank'} ••••{pp.bank_account[-4:]}" if pp and pp.bank_account else None,
+        "referralCode": pp.referral_code if pp else None,
+    }
 
 
 # ---------- plans and packs ----------

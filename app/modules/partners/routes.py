@@ -475,11 +475,16 @@ payout_admin_router = APIRouter(prefix="/admin/payouts", tags=["Admin: Wallets"]
 @payout_admin_router.get("", response_model=AdminPayoutList, summary="Mediator payout requests")
 def payout_queue(
     status: Literal["REQUESTED", "PAID", "FAILED"] | None = Query(None),
+    mediator_id: int | None = Query(None, alias="mediatorId"),
     page: Page = Depends(pagination),
     _: CurrentUser = Depends(admin_only),
     db: Session = Depends(get_db),
 ):
-    return {**service.payout_queue(db, status, page.limit, page.offset), "page": page.page, "limit": page.limit}
+    return {
+        **service.payout_queue(db, status, page.limit, page.offset, mediator_id),
+        "page": page.page,
+        "limit": page.limit,
+    }
 
 
 @payout_admin_router.post("/{id}", response_model=PayoutOut, summary="Mark a payout as sent or failed")

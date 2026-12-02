@@ -786,10 +786,12 @@ def decide_kyc(db: Session, admin_id: int, user_id: int, decision: str, note: st
     return partner_dict(db, user, pp)
 
 
-def payout_queue(db: Session, status: str | None, limit: int, offset: int) -> dict:
+def payout_queue(db: Session, status: str | None, limit: int, offset: int, mediator_id: int | None = None) -> dict:
     query = select(Payout, User.name).join(User, User.id == Payout.mediator_id)
     if status:
         query = query.where(Payout.status == status)
+    if mediator_id:
+        query = query.where(Payout.mediator_id == mediator_id)
     rows = db.execute(query.order_by(Payout.id.desc()).limit(limit).offset(offset)).all()
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     return {"data": [{**payout_dict(p), "mediator_name": n, "mediator_id": p.mediator_id} for p, n in rows],
