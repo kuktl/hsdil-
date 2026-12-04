@@ -26,6 +26,20 @@ UVICORN_OPTIONS = {
 }
 
 
+def serve(port: int) -> None:
+    """Listen on IPv4 and IPv6 together where the system allows it.
+
+    On Windows "localhost" resolves to ::1 first; with an IPv4-only socket every new
+    connection to http://localhost waited ~200 ms before falling back to 127.0.0.1.
+    """
+    if socket.has_dualstack_ipv6():
+        sock = socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
+        config = uvicorn.Config("app.main:app", **{k: v for k, v in UVICORN_OPTIONS.items() if k != "host"})
+        uvicorn.Server(config).run(sockets=[sock])
+    else:
+        uvicorn.run("app.main:app", **UVICORN_OPTIONS, port=port)
+
+
 def fail(problem: str, fixes: list[str]) -> None:
     log.error("STARTUP", problem)
     log.plain(yellow("\n  How to fix it:"))
@@ -136,13 +150,13 @@ def main() -> None:
     engine.dispose()
 
     if settings.is_production:
-        uvicorn.run("app.main:app", **UVICORN_OPTIONS, port=settings.PORT)
+        serve(settings.PORT)
     else:
         run_with_auto_restart(settings.PORT)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--serve":
-        uvicorn.run("app.main:app", **UVICORN_OPTIONS, port=int(sys.argv[2]))
+        serve(int(sys.argv[2]))
     else:
         main()

@@ -69,19 +69,28 @@ def _bank_label(pp: PartnerProfile) -> str | None:
     return f"{pp.bank_name or 'Bank'} ••••{pp.bank_account[-4:]}"
 
 
-def _stats(db: Session, user_id: int) -> dict:
+def _stats_many(db: Session, user_ids: list[int]) -> dict[int, dict]:
     now = utcnow()
-    counts = db.execute(
+    rows = db.execute(
         select(
+            PartnerCoupon.mediator_id,
             func.count().filter(PartnerCoupon.status == "AVAILABLE", PartnerCoupon.expires_at > now),
             func.count().filter(PartnerCoupon.status.in_(("SOLD", "REDEEMED"))),
             func.count().filter(PartnerCoupon.status == "REDEEMED"),
-        ).where(PartnerCoupon.mediator_id == user_id)
-    ).one()
-    return {"in_stock": counts[0], "coupons_sold": counts[1], "families_joined": counts[2]}
+        )
+        .where(PartnerCoupon.mediator_id.in_(user_ids))
+        .group_by(PartnerCoupon.mediator_id)
+    ).all()
+    found = {r[0]: {"in_stock": r[1], "coupons_sold": r[2], "families_joined": r[3]} for r in rows}
+    empty = {"in_stock": 0, "coupons_sold": 0, "families_joined": 0}
+    return {uid: found.get(uid, empty) for uid in user_ids}
 
 
-def partner_dict(db: Session, user: User, pp: PartnerProfile) -> dict:
+def _stats(db: Session, user_id: int) -> dict:
+    return _stats_many(db, [user_id])[user_id]
+
+
+def partner_dict(db: Session, user: User, pp: PartnerProfile, stats: dict | None = None) -> dict:
     return {
         "user_id": user.id,
         "name": user.name,
@@ -102,7 +111,7 @@ def partner_dict(db: Session, user: User, pp: PartnerProfile) -> dict:
         },
         "referral_code": pp.referral_code,
         "referral_link": referral_link(pp.referral_code),
-        **_stats(db, user.id),
+        **(stats if stats is not None else _stats(db, user.id)),
     }
 
 
@@ -759,7 +768,8 @@ def kyc_queue(db: Session, status: str | None, limit: int, offset: int) -> dict:
         query.order_by(PartnerProfile.kyc_submitted_at.desc().nullslast()).limit(limit).offset(offset)
     ).all()
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    return {"data": [partner_dict(db, u, pp) for pp, u in rows], "total": total}
+    stats = _stats_many(db, [u.id for _, u in rows]) if rows else {}
+    return {"data": [partner_dict(db, u, pp, stats[u.id]) for pp, u in rows], "total": total}
 
 
 def id_proof(db: Session, user_id: int) -> tuple[bytes, str]:

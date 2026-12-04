@@ -7,6 +7,9 @@ from sqlalchemy import create_engine, event, exc
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
+from app.pg_pipeline import install as _pipeline_pg8000
+
+_pipeline_pg8000()
 
 
 def _ssl_context() -> ssl.SSLContext:

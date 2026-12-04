@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import Field
-from sqlalchemy import case, func, literal_column, or_, select
+from sqlalchemy import Numeric, case, cast, func, literal, literal_column, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -156,33 +156,50 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
         keys.append(f"{y:04d}-{mo + 1:02d}")
     since = datetime(int(keys[0][:4]), int(keys[0][5:]), 1, tzinfo=UTC) - timedelta(days=1)
 
-    def grouped(when, *values, where=()):
-        m = _month(when)
-        rows = db.execute(select(m, *values).where(when >= since, *where).group_by(m)).all()
-        return {r[0]: r[1:] for r in rows}
+    zero = literal(0, Numeric)
 
-    sold = grouped(
-        Membership.starts_at,
-        func.count(),
-        func.coalesce(func.sum(Membership.total), 0),
-        func.coalesce(func.sum(Membership.discount), 0),
-        where=(Membership.status.in_(("ACTIVE", "REPLACED")),),
+    def grouped(kind, when, *values, where=()):
+        m = _month(when)
+        cols = [cast(v, Numeric) for v in values] + [zero] * (3 - len(values))
+        return select(literal(kind).label("kind"), m.label("month"), *cols).where(when >= since, *where).group_by(m)
+
+    # One round trip for every figure (each grouped query used to be its own trip).
+    parts = union_all(
+        grouped(
+            "sold",
+            Membership.starts_at,
+            func.count(),
+            func.coalesce(func.sum(Membership.total), 0),
+            func.coalesce(func.sum(Membership.discount), 0),
+            where=(Membership.status.in_(("ACTIVE", "REPLACED")),),
+        ),
+        grouped(
+            "packs",
+            PackOrder.paid_at,
+            func.coalesce(func.sum(PackOrder.total), 0),
+            func.coalesce(func.sum(PackOrder.coupon_count), 0),
+            where=(PackOrder.status == "PAID",),
+        ),
+        grouped("redeemed", PartnerCoupon.redeemed_at, func.count(), where=(PartnerCoupon.status == "REDEEMED",)),
+        grouped(
+            "bonus",
+            PartnerLedger.created_at,
+            func.coalesce(func.sum(PartnerLedger.amount), 0),
+            where=(PartnerLedger.kind == "BONUS",),
+        ),
+        grouped("paid", Payout.decided_at, func.coalesce(func.sum(Payout.amount), 0), where=(Payout.status == "PAID",)),
+        grouped(
+            "people",
+            User.created_at,
+            func.sum(case((User.role == "CUSTOMER", 1), else_=0)),
+            func.sum(case((User.role == "MEDIATOR", 1), else_=0)),
+        ),
     )
-    packs = grouped(
-        PackOrder.paid_at,
-        func.coalesce(func.sum(PackOrder.total), 0),
-        func.coalesce(func.sum(PackOrder.coupon_count), 0),
-        where=(PackOrder.status == "PAID",),
-    )
-    redeemed = grouped(PartnerCoupon.redeemed_at, func.count(), where=(PartnerCoupon.status == "REDEEMED",))
-    bonus = grouped(PartnerLedger.created_at, func.coalesce(func.sum(PartnerLedger.amount), 0),
-                    where=(PartnerLedger.kind == "BONUS",))  # fmt: skip
-    paid = grouped(Payout.decided_at, func.coalesce(func.sum(Payout.amount), 0), where=(Payout.status == "PAID",))
-    people = grouped(
-        User.created_at,
-        func.sum(case((User.role == "CUSTOMER", 1), else_=0)),
-        func.sum(case((User.role == "MEDIATOR", 1), else_=0)),
-    )
+    figures: dict[str, dict] = {}
+    for kind, month, a, b, c in db.execute(parts).all():
+        figures.setdefault(kind, {})[month] = (a or 0, b or 0, c or 0)
+    sold, packs, redeemed = figures.get("sold", {}), figures.get("packs", {}), figures.get("redeemed", {})
+    bonus, paid, people = figures.get("bonus", {}), figures.get("paid", {}), figures.get("people", {})
     out = []
     for k in keys:
         s, p = sold.get(k, (0, 0, 0)), packs.get(k, (0, 0))
