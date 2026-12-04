@@ -5,8 +5,8 @@
     python -m scripts.sample_profiles --clear    remove every sample profile and what touched it
 
 Sample accounts use phone numbers 69999 00001-00020 and their profiles are marked
-source = SAMPLE, so they're easy to find and remove. Photos are illustrated avatars from
-DiceBear ("Avataaars" by Pablo Stanley, free for personal and commercial use), not real people.
+source = SAMPLE, so they're easy to find and remove. The photos in scripts/sample_photos are
+AI-generated portraits (not real people), from the app's Figma design and Figma AI.
 """
 
 import contextlib
@@ -14,9 +14,8 @@ import random
 import secrets
 import sys
 from datetime import date, time, timedelta
-from urllib.parse import urlencode
+from pathlib import Path
 
-import httpx
 from sqlalchemy import select, text
 
 from app.database import SessionLocal, engine
@@ -29,32 +28,7 @@ with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
 
 PHONE_PREFIX = "69999"
-AVATAR_URL = "https://api.dicebear.com/9.x/avataaars/png"
-AVATAR_COMMON = {
-    "size": 512,
-    "hairColor": "2c1b18,4a312c",
-    "eyes": "default,happy",
-    "eyebrows": "defaultNatural,default",
-    "mouth": "smile,default",
-    "accessoriesProbability": 0,
-    "skinColor": "d08b5b,ae5d29,edb98a",
-}
-AVATAR_BRIDE = {
-    "top": "straight01,straight02,longButNotTooLong,bun,curvy,bigHair,miaWallace",
-    "facialHairProbability": 0,
-    "clothing": "shirtScoopNeck,collarAndSweater,blazerAndSweater",
-    "clothesColor": "e05a47,ff488e,a7ffc4,ffafb9,ffdeb5",
-    "backgroundColor": "f6e7c1,fbe0e0,e8f3d6",
-}
-AVATAR_GROOM = {
-    "top": "shortFlat,shortRound,shortWaved,theCaesarAndSidePart,theCaesar",
-    "facialHair": "beardLight,moustacheMagnum,beardMedium",
-    "facialHairColor": "2c1b18",
-    "facialHairProbability": 50,
-    "clothing": "blazerAndShirt,collarAndSweater,shirtCrewNeck",
-    "clothesColor": "262e33,25557c,3c4f5c,5199e4",
-    "backgroundColor": "dce9f2,e6e6e6,e8f3d6",
-}
+PHOTOS = Path(__file__).parent / "sample_photos"
 
 BRIDES = [
     ("Sravya", "Reddy", "Software Engineer", "Infosys", "B.Tech (CSE)", "ENGINEERING", "Hyderabad", "Reddy", "Hasta", "Kanya"),
@@ -90,11 +64,9 @@ COMMUNITIES = ["Reddy", "Velama", "Kamma", "Brahmin", "Goud", "Kapu"]
 CITIES = ["Hyderabad", "Bengaluru", "Karimnagar", "Warangal", "USA / NRI"]
 
 
-def _avatar(seed: str, look: dict) -> bytes:
-    query = urlencode({**AVATAR_COMMON, **look, "seed": seed})
-    r = httpx.get(f"{AVATAR_URL}?{query}", timeout=30)
-    r.raise_for_status()
-    return r.content
+def _photo(gender: str, first_name: str) -> bytes:
+    prefix = "b" if gender == "FEMALE" else "g"
+    return (PHOTOS / f"{prefix}_{first_name.lower().replace(' ', '')}.jpg").read_bytes()
 
 
 def _profile_values(rng: random.Random, row: tuple, gender: str, phone: str) -> dict:
@@ -160,7 +132,7 @@ def create() -> None:
             log.info("SAMPLE", "Sample profiles are already there. Run with --clear first to recreate them.")
             return
         made = 0
-        for gender, rows, look in (("FEMALE", BRIDES, AVATAR_BRIDE), ("MALE", GROOMS, AVATAR_GROOM)):
+        for gender, rows in (("FEMALE", BRIDES), ("MALE", GROOMS)):
             for row in rows:
                 made += 1
                 phone = f"{PHONE_PREFIX}{made:05d}"
@@ -180,16 +152,14 @@ def create() -> None:
                     approved_at=now - timedelta(days=rng.randint(0, 10)),
                     **values,
                 )
-                for position in (1, 2):
-                    data = _avatar(f"{row[0]}-{row[1]}-{position}", look)
-                    key = f"profiles/{p.id}/sample-{secrets.token_hex(8)}.png"
-                    storage.save(key, data)
-                    db.add(
-                        ProfilePhoto(
-                            profile_id=p.id, storage_key=key, content_type="image/png", size_bytes=len(data),
-                            position=position,
-                        )
-                    )  # fmt: skip
+                data = _photo(gender, row[0])
+                key = f"profiles/{p.id}/sample-{secrets.token_hex(8)}.jpg"
+                storage.save(key, data)
+                db.add(
+                    ProfilePhoto(
+                        profile_id=p.id, storage_key=key, content_type="image/jpeg", size_bytes=len(data), position=1
+                    )
+                )
                 db.commit()
                 log.success("SAMPLE", f"{gender.title()} sample: {user.name} ({p.profile_code})")
         log.success("SAMPLE", f"Added {made} sample profiles with photos. Remove them with --clear.")
