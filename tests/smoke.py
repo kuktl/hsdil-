@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from dotenv import load_dotenv
 
+from tests import cleanup
+
 with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -713,8 +715,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    marker = cleanup.start()
     try:
         sys.exit(main())
     except httpx.ConnectError:
         print("Could not reach the server. Is it running? (python local.py)")
         sys.exit(1)
+    finally:
+        cleanup.since(marker)

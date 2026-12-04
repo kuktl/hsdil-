@@ -18,6 +18,7 @@ from app.database import SessionLocal
 from app.errors import AppError
 from app.modules.users.service import create_user
 from app.modules.wallet.service import credit_tx, debit_tx
+from tests import cleanup
 
 load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
@@ -420,8 +421,11 @@ def wallet_v2(admin_token: str) -> None:
 
 
 if __name__ == "__main__":
+    marker = cleanup.start()
     try:
         sys.exit(main())
     except httpx.ConnectError:
         print("Could not reach the server. Is it running? (python local.py)")
         sys.exit(1)
+    finally:
+        cleanup.since(marker)
