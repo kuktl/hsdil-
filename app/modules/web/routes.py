@@ -249,7 +249,7 @@ function drawPlans() {
     d.className = "plan" + (p.code === chosen ? " on" : "");
     const left = document.createElement("div");
     const name = document.createElement("b"); name.textContent = p.name + (p.popular ? " ★" : "");
-    const sub = document.createElement("small"); sub.textContent = p.months + " months · " + p.features;
+    const sub = document.createElement("small"); sub.textContent = (p.lifetime ? "Never expires" : p.months + " months") + " · " + p.features;
     left.append(name, sub);
     const price = document.createElement("div"); price.className = "price"; price.textContent = rupee(p.price);
     d.append(left, price);
@@ -271,8 +271,8 @@ async function start(user) {
   plans = list.data; chosen = chosen || (plans.find((p) => p.popular) || plans[0] || {}).code;
   if (mine.active) {
     const a = mine.active;
-    $("current").textContent = "You already have " + a.plan.name + " till " + new Date(a.endsAt).toLocaleDateString("en-IN")
-      + ". A new plan adds on after it.";
+    $("current").textContent = a.lifetime ? "You already have " + a.plan.name + ", which never expires."
+      : "You already have " + a.plan.name + " till " + new Date(a.endsAt).toLocaleDateString("en-IN") + ". A new plan adds on after it.";
     $("current").classList.remove("hide");
   }
   drawPlans(); show("stepPlan");

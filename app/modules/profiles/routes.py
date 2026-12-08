@@ -1,10 +1,15 @@
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
+import jwt
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.deps import CurrentUser, require_auth, require_role
+from app.errors import unauthorized
+from app.modules.common import CamelModel
 from app.modules.profiles import service
 from app.modules.profiles.schemas import (
     AcceptTermsIn,
@@ -74,7 +79,72 @@ def delete_my_photo(photo_id: int, me: CurrentUser = Depends(customer_only), db:
     return {"profile": service.delete_photo(db, service.get_my_profile(db, me.id, lock=True), photo_id)}
 
 
+@customer_router.put(
+    "/horoscope", response_model=ProfileResponse, summary="Upload my horoscope (photo or PDF, under 5 MB; optional)"
+)
+def upload_horoscope(
+    file: UploadFile = PhotoFile, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)
+):
+    p = service.get_my_profile(db, me.id, lock=True)
+    return {"profile": service.set_horoscope(db, p, _read_upload(file))}
+
+
+@customer_router.delete("/horoscope", response_model=ProfileResponse, summary="Remove my horoscope file")
+def delete_horoscope(me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return {"profile": service.remove_horoscope(db, service.get_my_profile(db, me.id, lock=True))}
+
+
 photo_router = APIRouter(prefix="/profiles", tags=["Customer: Profile"])
+
+
+@photo_router.get(
+    "/{profile_id}/horoscope",
+    response_class=Response,
+    summary="A profile's horoscope file (members, unless the owner keeps it private)",
+    responses={200: {"content": {"application/pdf": {}, "image/jpeg": {}, "image/png": {}}}},
+)
+def horoscope_file(profile_id: int, me: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
+    data, content_type = service.read_horoscope(db, me.id, me.role, profile_id)
+    return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=600"})
+
+
+HOROSCOPE_LINK_MINUTES = 5
+
+
+class HoroscopeLink(CamelModel):
+    url: str
+
+
+@photo_router.post(
+    "/{profile_id}/horoscope/link",
+    response_model=HoroscopeLink,
+    summary="A 5-minute link to open a horoscope in the phone's browser (it can't send the login header)",
+)
+def horoscope_link(
+    profile_id: int, request: Request, me: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)
+):
+    service.read_horoscope(db, me.id, me.role, profile_id)  # same checks as opening it directly
+    exp = datetime.now(UTC) + timedelta(minutes=HOROSCOPE_LINK_MINUTES)
+    claims = {"typ": "horoscope", "sub": str(me.id), "role": me.role, "pid": profile_id, "exp": exp}
+    token = jwt.encode(claims, settings.JWT_ACCESS_SECRET, algorithm="HS256")
+    base = str(request.base_url).rstrip("/")
+    return {"url": f"{base}/api/v1/profiles/{profile_id}/horoscope/open?t={token}"}
+
+
+@photo_router.get("/{profile_id}/horoscope/open", response_class=Response, include_in_schema=False)
+def horoscope_open(profile_id: int, t: str = Query(..., max_length=1000), db: Session = Depends(get_db)):
+    try:
+        claims = jwt.decode(t, settings.JWT_ACCESS_SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise unauthorized("This link has expired. Open the horoscope again from the app.") from None
+    if claims.get("typ") != "horoscope" or claims.get("pid") != profile_id:
+        raise unauthorized("This link isn't valid")
+    data, content_type = service.read_horoscope(db, int(claims["sub"]), claims["role"], profile_id)
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Disposition": "inline"},
+    )
 
 
 @photo_router.get(

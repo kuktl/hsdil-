@@ -275,30 +275,35 @@ def main() -> int:
     groom, groom_id = sign_up(phone(), "CUSTOMER", "Karthik Velpula", referral=pp["referralCode"])
     bride, bride_id = sign_up(phone(), "CUSTOMER", "Sravya Reddy")
     s, d = req("GET", "/membership/plans", groom)
-    check("three plans", [p["code"] for p in d["data"]] == ["SILVER", "GOLD", "PLATINUM"], d)
+    check(
+        "three plans: Gold 3 months ₹2,999, Silver 6 months ₹6,999, Platinum for life ₹11,000",
+        [(p["code"], p["months"], p["price"], p["lifetime"]) for p in d["data"]]
+        == [("GOLD", 3, "2999.00", False), ("SILVER", 6, "6999.00", False), ("PLATINUM", 0, "11000.00", True)],
+        d,
+    )
     s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": "HALDI-XX-0000"})
     check("a wrong code is explained", s == 400 and "isn't valid" in d["error"]["message"], d)
     s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "SILVER", "couponCode": code["code"]})
-    check("a Gold coupon doesn't work on Silver", s == 400 and "Gold" in d["error"]["message"], d)
+    check("a Gold coupon also works on the bigger Silver plan", s == 200 and d["discount"] == "1500.00", d)
     s, q = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": code["code"].lower()})
     check(
-        "Gold with coupon: 7,999 − 1,500 + 1,170 GST = 7,669",
+        "Gold with coupon: 2,999 − 1,500 + 270 GST = 1,769",
         s == 200
-        and q["total"] == "7669.00"
-        and q["gst"] == "1170.00"
+        and q["total"] == "1769.00"
+        and q["gst"] == "270.00"
         and q["coupon"]["mediatorName"] == "Ramakrishna Kandula",
         q,
     )
     s, co = req(
         "POST", "/me/membership/checkout", groom, json={"planCode": "GOLD", "couponCode": code["code"], "method": "UPI"}
     )
-    check("checkout creates the order", s == 201 and co["order"]["amount"] == "7669.00", co)
+    check("checkout creates the order", s == 201 and co["order"]["amount"] == "1769.00", co)
     s, d = req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", groom)
     s, o = req("GET", f"/me/membership/orders/{co['membershipId']}", groom)
     check("paid: membership active with a transaction id", o["status"] == "ACTIVE" and o["transactionId"], o)
     s, mine = req("GET", "/me/membership", groom)
     check(
-        "my membership: Gold, 60 contacts, coupon listed",
+        "my membership: Gold, coupon listed",
         mine["active"]["plan"]["code"] == "GOLD"
         and mine["coupons"][0]["code"] == code["code"]
         and mine["coupons"][0]["saved"] == "1500.00",
@@ -384,8 +389,8 @@ def main() -> int:
     check("a filter that doesn't fit leaves her out", all(c["id"] != bp for c in d["data"]))
     s, v = req("GET", f"/matches/{bp}", groom)
     check(
-        "profile view: contact can be unlocked (0 of 60)",
-        v["contact"]["state"] == "CAN_UNLOCK" and v["contact"]["limit"] == 60 and v["contact"]["phone"] is None,
+        "profile view: contact can be unlocked (no limit)",
+        v["contact"]["state"] == "CAN_UNLOCK" and v["contact"]["limit"] is None and v["contact"]["phone"] is None,
         v.get("contact"),
     )
     check(
@@ -395,10 +400,22 @@ def main() -> int:
     )
     s, c = req("POST", f"/matches/{bp}/contact", groom)
     check("unlocked: number and who answers", c["state"] == "UNLOCKED" and c["person"] == "Mother · Lakshmi", c)
-    s, v = req("GET", f"/matches/{gp}", bride)
-    check("non-member: contact locked", v["contact"]["state"] == "LOCKED", v.get("contact"))
+    s, d = req("GET", f"/matches/{gp}", bride)
+    check("members only: no plan, no profiles (403)", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
+    s, d = req("GET", "/search", bride)
+    check("...no search either", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
     s, d = req("POST", f"/matches/{gp}/interest", bride)
     check("non-member can't send interests", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
+    s, co = req("POST", "/me/membership/checkout", bride, json={"planCode": "PLATINUM", "method": "UPI"})
+    req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", bride)
+    s, mine = req("GET", "/me/membership", bride)
+    check(
+        "Platinum never expires",
+        mine["active"]["lifetime"] and mine["active"]["endsAt"][:4] >= "2120",
+        mine.get("active"),
+    )
+    s, d = req("POST", "/me/membership/quote", bride, json={"planCode": "GOLD"})
+    check("...so there's nothing more to buy", s == 409, d)
     s, d = req("POST", f"/matches/{bp}/interest", groom)
     check("groom sends an interest", s == 200 and d["status"] == "PENDING", d)
     s, d = req("GET", "/interests?box=received", bride)
@@ -451,9 +468,9 @@ def main() -> int:
     s, d = req("GET", f"/search?limit=100&minGunas={max(1, int(g))}", bride)
     check("...and keeps a strong enough one", any(c["id"] == gp for c in d["data"]), d)
 
-    s, co = req("POST", "/me/membership/checkout", bride, json={"planCode": "SILVER", "method": "UPI"})
+    s, co = req("POST", "/me/membership/checkout", groom, json={"planCode": "SILVER", "method": "UPI"})
     pid = co["order"]["paymentId"]
-    s, link = req("POST", f"/payments/{pid}/checkout-link", bride, json={"returnUrl": "haldi://payment"})
+    s, link = req("POST", f"/payments/{pid}/checkout-link", groom, json={"returnUrl": "haldi://payment"})
     check("checkout link issued", s == 200 and "/checkout?t=" in link["url"], link)
     page_res = httpx.get(link["url"], timeout=30)
     check(
@@ -466,9 +483,9 @@ def main() -> int:
     check("a tampered link is refused", s == 401, d)
     s, d = req("POST", f"/payments/{pid}/checkout-complete", json={"token": token, "outcome": "paid"})
     check("paying on the page activates the membership", d.get("status") == "PAID", d)
-    s, me = req("GET", "/me", bride)
-    check("bride is now a Silver member", (me.get("membership") or {}).get("planCode") == "SILVER", me)
-    s, d = req("POST", f"/payments/{pid}/checkout-link", bride, json={"returnUrl": "haldi://payment"})
+    s, me = req("GET", "/me", groom)
+    check("groom moved up to Silver", (me.get("membership") or {}).get("planCode") == "SILVER", me)
+    s, d = req("POST", f"/payments/{pid}/checkout-link", groom, json={"returnUrl": "haldi://payment"})
     check("no new link for a finished payment", s == 400, d)
 
     s, d = req("GET", "/admin/business/overview", admin)

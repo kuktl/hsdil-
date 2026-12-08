@@ -40,6 +40,7 @@ FamilyType = Literal["NUCLEAR", "JOINT"]
 FamilyValues = Literal["TRADITIONAL", "MODERATE", "LIBERAL"]
 EducationField = Literal["ENGINEERING", "MEDICAL", "MBA_CA", "POST_GRADUATE", "GRADUATE", "OTHER"]
 Dosham = Literal["NONE", "KUJA", "DONT_KNOW"]
+JobSector = Literal["SOFTWARE", "GOVERNMENT", "BUSINESS", "SELF_EMPLOYED", "AGRICULTURE", "PRIVATE", "OTHER"]
 
 
 class ProfileFields(CamelModel):
@@ -61,10 +62,12 @@ class ProfileFields(CamelModel):
     sub_caste: Text100 | None = None
     gothram: Text100 | None = None
     city: Text100 | None = None
+    country: Text100 | None = Field(None, description="Country they live in; anything but India shows as NRI")
     employed_at: Text150 | None = None
     qualification: Text150 | None = None
     annual_income: Short | None = Field(None, description='A range as text, e.g. "6-8 LPA"')
     profession: Text150 | None = None
+    job_sector: JobSector | None = None
     current_address: Text300 | None = None
     father_name: Text150 | None = None
     father_occupation: Text150 | None = None
@@ -171,6 +174,7 @@ class ProfileOut(ProfileFields):
     source: str
     user_id: int | None
     photos: list[PhotoOut]
+    has_horoscope: bool = Field(description="A horoscope file was uploaded")
     missing_fields: list[str]
     is_complete: bool
     terms_accepted_at: datetime | None

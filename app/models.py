@@ -140,11 +140,14 @@ class CustomerProfile(Base):
     sub_caste: Mapped[str | None] = mapped_column(String(100))
     gothram: Mapped[str | None] = mapped_column(String(100))
     city: Mapped[str | None] = mapped_column(String(100))
+    # Where the person lives; anything other than India counts as NRI.
+    country: Mapped[str | None] = mapped_column(String(60), index=True)
 
     employed_at: Mapped[str | None] = mapped_column(String(150))
     qualification: Mapped[str | None] = mapped_column(String(150))
     annual_income: Mapped[str | None] = mapped_column(String(50))
     profession: Mapped[str | None] = mapped_column(String(150))
+    job_sector: Mapped[str | None] = mapped_column(String(20), index=True)
     current_address: Mapped[str | None] = mapped_column(String(300))
 
     father_name: Mapped[str | None] = mapped_column(String(150))
@@ -170,6 +173,8 @@ class CustomerProfile(Base):
     education_field: Mapped[str | None] = mapped_column(String(20))
     college: Mapped[str | None] = mapped_column(String(150))
     dosham: Mapped[str | None] = mapped_column(String(20))
+    horoscope_key: Mapped[str | None] = mapped_column(String(200))
+    horoscope_type: Mapped[str | None] = mapped_column(String(30))
     hide_income: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     horoscope_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     blur_photos: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
@@ -536,6 +541,38 @@ class ContactView(Base):
     profile_id: Mapped[int] = mapped_column(ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True)
     membership_id: Mapped[int | None] = mapped_column(ForeignKey("memberships.id"))
     created_at: Mapped[datetime] = created_at()
+
+
+class AlertSettings(Base):
+    """Which alerts someone wants (a row only exists once they change something; defaults = all on).
+
+    The in-app notification list always keeps everything; these decide what is pushed to the
+    phone, plus the "Get alerts" categories for new matching profiles.
+    """
+
+    __tablename__ = "alert_settings"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    interests: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    profile_views: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    new_matches: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    account: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # "Get alerts" categories, comma-separated (NRI,SOFTWARE,...); empty = none followed
+    categories: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    updated_at: Mapped[datetime] = updated_at()
+
+
+class ProfileView(Base):
+    """Someone opened a profile: for "Who viewed my profile" and "Most viewed"."""
+
+    __tablename__ = "profile_views"
+    __table_args__ = (Index("ix_profile_views_profile_id", "profile_id", "last_viewed_at"),)
+
+    viewer_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True)
+    times: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    first_viewed_at: Mapped[datetime] = created_at()
+    last_viewed_at: Mapped[datetime] = created_at()
 
 
 class ProfileBlock(Base):

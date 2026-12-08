@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.errors import AppError, bad_request, conflict, not_found
@@ -9,8 +10,11 @@ from app.models import (
     ContactView,
     CustomerProfile,
     Interest,
+    Membership,
+    MembershipPlan,
     ProfileBlock,
     ProfilePhoto,
+    ProfileView,
     Shortlist,
     User,
     utcnow,
@@ -21,6 +25,16 @@ from app.modules.notifications.service import notify, notify_admins
 
 CANDIDATE_POOL = 300
 NEW_DAYS = 7
+JOINED_DAYS = {"today": 1, "week": 7, "month": 30}
+RECENT_DAYS = 7
+GOOD_GUNAS = 18  # the usual minimum for a horoscope match
+SECOND_MARRIAGE = ("DIVORCED", "WIDOWED", "AWAITING_DIVORCE")
+SECTOR_CATEGORIES = ("SOFTWARE", "GOVERNMENT", "BUSINESS", "SELF_EMPLOYED", "AGRICULTURE")
+# The categories on the members' home screen, in the order the app shows them.
+CATEGORIES = (
+    "NRI", "NEW", "NEAR", *SECTOR_CATEGORIES, "DIVORCEE", "SECOND_MARRIAGE", "HOROSCOPE", "VERIFIED", "RECENT",
+)  # fmt: skip
+INDIA = ("india", "in", "bharat", "")
 EDUCATION_LABELS = {
     "ENGINEERING": "Engineering",
     "MEDICAL": "Medical",
@@ -99,18 +113,90 @@ def score(viewer: CustomerProfile, other: CustomerProfile) -> tuple[int, int, in
 
 
 def _my_profile(db: Session, user_id: int) -> CustomerProfile:
-    p = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == user_id))
+    """The caller's own profile. Haldi is members-only: nothing is visible without an active plan."""
+    # One round trip for the profile and the membership check (the database is far away).
+    is_member = (
+        select(Membership.id)
+        .where(Membership.user_id == user_id, Membership.status == "ACTIVE", Membership.ends_at > utcnow())
+        .exists()
+    )
+    row = db.execute(select(CustomerProfile, is_member).where(CustomerProfile.user_id == user_id)).first()
+    p = row[0] if row else None
     if p is None or not p.gender:
         raise AppError(409, "PROFILE_INCOMPLETE", "Add your basic details (including gender) to see matches")
+    if not row[1]:
+        raise membership_required("Choose a plan to see profiles. Haldi is for members only.")
     return p
 
 
-def _visible(viewer: CustomerProfile, user_id: int):
+def _wanted_gender(viewer: CustomerProfile, looking_for: str | None) -> str:
+    if looking_for == "BRIDE":
+        return "FEMALE"
+    if looking_for == "GROOM":
+        return "MALE"
+    return "FEMALE" if viewer.gender == "MALE" else "MALE"
+
+
+def _nri():
+    return and_(CustomerProfile.country.is_not(None), func.lower(func.trim(CustomerProfile.country)).not_in(INDIA))
+
+
+def is_nri(country: str | None) -> bool:
+    return bool(country) and country.strip().lower() not in INDIA
+
+
+def _has_photo():
+    return exists().where(ProfilePhoto.profile_id == CustomerProfile.id)
+
+
+def _active_since(days: int):
+    return exists().where(User.id == CustomerProfile.user_id, User.last_active_at >= utcnow() - timedelta(days=days))
+
+
+def _category(viewer: CustomerProfile, category: str):
+    """SQL condition for a home-screen category (HOROSCOPE is filtered by score instead)."""
+    if category == "NRI":
+        return _nri()
+    if category == "NEW":
+        return CustomerProfile.approved_at >= utcnow() - timedelta(days=JOINED_DAYS["month"])
+    if category == "NEAR":
+        town = (viewer.city or "").split(",")[0].strip()
+        return CustomerProfile.city.ilike(f"%{town}%") if town else CustomerProfile.id.is_(None)
+    if category in SECTOR_CATEGORIES:
+        return CustomerProfile.job_sector == category
+    if category == "DIVORCEE":
+        return CustomerProfile.marital_status == "DIVORCED"
+    if category == "SECOND_MARRIAGE":
+        return CustomerProfile.marital_status.in_(SECOND_MARRIAGE)
+    if category == "VERIFIED":
+        return _has_photo()
+    if category == "RECENT":
+        return _active_since(RECENT_DAYS)
+    return None
+
+
+def tags(p: CustomerProfile) -> list[str]:
+    """The categories a profile belongs to (the inbox groups by these)."""
+    out = []
+    if is_nri(p.country):
+        out.append("NRI")
+    if p.approved_at and p.approved_at >= utcnow() - timedelta(days=JOINED_DAYS["month"]):
+        out.append("NEW")
+    if p.job_sector in SECTOR_CATEGORIES:
+        out.append(p.job_sector)
+    if p.marital_status == "DIVORCED":
+        out.append("DIVORCEE")
+    if p.marital_status in SECOND_MARRIAGE:
+        out.append("SECOND_MARRIAGE")
+    return out
+
+
+def _visible(viewer: CustomerProfile, user_id: int, looking_for: str | None = None):
     blocked = exists().where(ProfileBlock.user_id == user_id, ProfileBlock.profile_id == CustomerProfile.id)
     return and_(
         CustomerProfile.status == "APPROVED",
         CustomerProfile.id != viewer.id,
-        CustomerProfile.gender != viewer.gender,
+        CustomerProfile.gender == _wanted_gender(viewer, looking_for),
         ~blocked,
         or_(
             CustomerProfile.user_id.is_(None),
@@ -145,36 +231,61 @@ def _full(p: CustomerProfile) -> str:
     return f"{p.name} {p.surname}" if p.surname else p.name
 
 
-def _interest_maps(db: Session, user_id: int, my_profile_id: int, ids: list[int]) -> tuple[dict, dict]:
+def _card_extras(db: Session, viewer: CustomerProfile, user_id: int, ids: list[int]) -> dict[int, tuple]:
+    """Everything a card needs besides the profile row, for many profiles in ONE query:
+    first photo, shortlisted, interest sent / received, owner's last activity, featured."""
     if not ids:
-        return {}, {}
-    sent = dict(
-        db.execute(
-            select(Interest.to_profile_id, Interest.status).where(
-                Interest.from_user_id == user_id, Interest.to_profile_id.in_(ids)
-            )
-        ).all()
+        return {}
+    p = CustomerProfile
+    first_photo = (
+        select(ProfilePhoto.id)
+        .where(ProfilePhoto.profile_id == p.id)
+        .order_by(ProfilePhoto.position, ProfilePhoto.id)
+        .limit(1)
+        .scalar_subquery()
     )
-    received = dict(
-        db.execute(
-            select(CustomerProfile.id, Interest.status)
-            .join(Interest, Interest.from_user_id == CustomerProfile.user_id)
-            .where(Interest.to_profile_id == my_profile_id, CustomerProfile.id.in_(ids))
-        ).all()
+    shortlisted = (
+        select(Shortlist.profile_id).where(Shortlist.user_id == user_id, Shortlist.profile_id == p.id).exists()
     )
-    return sent, received
+    sent = (
+        select(Interest.status)
+        .where(Interest.from_user_id == user_id, Interest.to_profile_id == p.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    received = (
+        select(Interest.status)
+        .where(Interest.to_profile_id == viewer.id, Interest.from_user_id == p.user_id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    last_active = select(User.last_active_at).where(User.id == p.user_id).scalar_subquery()
+    # Platinum (lifetime) members' profiles are shown as Featured.
+    featured = (
+        select(Membership.id)
+        .join(MembershipPlan, MembershipPlan.id == Membership.plan_id)
+        .where(
+            Membership.user_id == p.user_id,
+            Membership.status == "ACTIVE",
+            Membership.ends_at > utcnow(),
+            MembershipPlan.months == 0,
+        )
+        .exists()
+    )
+    rows = db.execute(
+        select(p.id, first_photo, shortlisted, sent, received, last_active, featured).where(p.id.in_(ids))
+    ).all()
+    return {r[0]: tuple(r[1:]) for r in rows}
 
 
 def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[CustomerProfile], member: bool) -> list:
-    ids = [p.id for p in profiles]
-    photos = _first_photos(db, ids)
-    shortlisted = set(
-        db.scalars(select(Shortlist.profile_id).where(Shortlist.user_id == user_id, Shortlist.profile_id.in_(ids)))
-    ) if ids else set()  # fmt: skip
-    sent, received = _interest_maps(db, user_id, viewer.id, ids)
+    extras = _card_extras(db, viewer, user_id, [p.id for p in profiles])
     new_since = utcnow() - timedelta(days=NEW_DAYS)
     cards = []
     for p in profiles:
+        photo_id, is_shortlisted, sent, received, last_active, is_featured = extras.get(
+            p.id, (None, False, None, None, None, False)
+        )
         pct, met, total = score(viewer, p)
         cards.append(
             {
@@ -185,27 +296,34 @@ def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[Cu
                 "height_cm": p.height_cm,
                 "profession": p.profession,
                 "city": p.city,
+                "country": p.country,
+                "nri": is_nri(p.country),
+                "job_sector": p.job_sector,
                 "caste": p.caste,
                 "mother_tongue": p.mother_tongue,
+                "marital_status": p.marital_status,
                 "verified": True,
+                "featured": bool(is_featured),
                 "is_new": bool(p.approved_at and p.approved_at >= new_since),
+                "joined_at": p.approved_at,
+                "last_active_at": last_active,
+                "tags": tags(p),
                 "match_percent": pct,
                 "gunas": horoscope.for_pair(viewer, p),
                 "preferences_met": met,
                 "preferences_checked": total,
-                "photo_url": _photo_url(p.id, photos.get(p.id)),
+                "photo_url": _photo_url(p.id, photo_id),
                 "photo_blurred": p.blur_photos and not member,
-                "shortlisted": p.id in shortlisted,
-                "interest_sent": sent.get(p.id),
-                "interest_received": received.get(p.id),
+                "shortlisted": bool(is_shortlisted),
+                "interest_sent": sent,
+                "interest_received": received,
             }
         )
     return cards
 
 
 def matches(db: Session, user_id: int, tab: str, limit: int, offset: int) -> dict:
-    viewer = _my_profile(db, user_id)
-    member = active_membership(db, user_id) is not None
+    viewer = _my_profile(db, user_id)  # also checks the membership
     query = select(CustomerProfile).where(_visible(viewer, user_id))
     if tab == "new":
         query = query.where(CustomerProfile.approved_at >= utcnow() - timedelta(days=NEW_DAYS))
@@ -219,21 +337,27 @@ def matches(db: Session, user_id: int, tab: str, limit: int, offset: int) -> dic
     if tab == "all":
         pool.sort(key=lambda p: score(viewer, p)[0], reverse=True)
     page = pool[offset : offset + limit]
-    new_today = (
-        db.scalar(
-            select(func.count())
-            .select_from(CustomerProfile)
-            .where(_visible(viewer, user_id), CustomerProfile.approved_at >= utcnow() - timedelta(days=1))
+    day_ago = utcnow() - timedelta(days=1)
+    # The pool is newest-first, so when it isn't cut off before reaching a day ago it already
+    # holds every profile approved in the last day: count those instead of asking the database.
+    oldest = min((p.approved_at for p in pool if p.approved_at), default=None)
+    pool_has_whole_day = len(pool) < CANDIDATE_POOL or (oldest is not None and oldest < day_ago)
+    if tab in ("all", "new") and pool_has_whole_day:
+        new_today = sum(1 for p in pool if p.approved_at and p.approved_at >= day_ago)
+    else:
+        new_today = (
+            db.scalar(
+                select(func.count())
+                .select_from(CustomerProfile)
+                .where(_visible(viewer, user_id), CustomerProfile.approved_at >= day_ago)
+            )
+            or 0
         )
-        or 0
-    )
-    return {"data": _cards(db, viewer, user_id, page, member), "total": len(pool), "new_today": new_today}
+    return {"data": _cards(db, viewer, user_id, page, True), "total": len(pool), "new_today": new_today}
 
 
-def search(db: Session, user_id: int, f: dict, limit: int, offset: int) -> dict:
-    viewer = _my_profile(db, user_id)
-    member = active_membership(db, user_id) is not None
-    query = select(CustomerProfile).where(_visible(viewer, user_id))
+def _filtered(db: Session, viewer: CustomerProfile, user_id: int, f: dict):
+    query = select(CustomerProfile).where(_visible(viewer, user_id, f.get("looking_for")))
     if f.get("q"):
         like = f"%{f['q'].strip()}%"
         query = query.where(
@@ -253,22 +377,145 @@ def search(db: Session, user_id: int, f: dict, limit: int, offset: int) -> dict:
         query = query.where(or_(*[CustomerProfile.caste.ilike(f"%{c}%") for c in f["communities"]]))
     if f.get("locations"):
         tokens = [t.strip() for loc in f["locations"] for t in loc.replace("/", ",").split(",") if t.strip()]
-        query = query.where(or_(*[CustomerProfile.city.ilike(f"%{t}%") for t in tokens]))
+        query = query.where(
+            or_(*[or_(CustomerProfile.city.ilike(f"%{t}%"), CustomerProfile.country.ilike(f"%{t}%")) for t in tokens])
+        )
     if f.get("education"):
         query = query.where(CustomerProfile.education_field.in_(f["education"]))
     if f.get("marital_status"):
         query = query.where(CustomerProfile.marital_status.in_(f["marital_status"]))
-    ordered = query.order_by(CustomerProfile.approved_at.desc().nullslast())
-    if f.get("min_gunas"):
-        pool = [
-            p
-            for p in db.scalars(ordered.limit(CANDIDATE_POOL))
-            if (horoscope.for_pair(viewer, p) or 0) >= f["min_gunas"]
-        ]
-        return {"data": _cards(db, viewer, user_id, pool[offset : offset + limit], member), "total": len(pool)}
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = list(db.scalars(ordered.limit(limit).offset(offset)))
-    return {"data": _cards(db, viewer, user_id, rows, member), "total": total}
+    if f.get("category") and (cond := _category(viewer, f["category"])) is not None:
+        query = query.where(cond)
+    if f.get("country"):
+        query = query.where(CustomerProfile.country.ilike(f"%{f['country'].strip()}%"))
+    if f.get("joined"):
+        query = query.where(CustomerProfile.approved_at >= utcnow() - timedelta(days=JOINED_DAYS[f["joined"]]))
+    if f.get("with_photo"):
+        query = query.where(_has_photo())
+    return query
+
+
+def _views_count():
+    return (
+        select(func.coalesce(func.sum(ProfileView.times), 0))
+        .where(ProfileView.profile_id == CustomerProfile.id)
+        .scalar_subquery()
+    )
+
+
+def search(db: Session, user_id: int, f: dict, limit: int, offset: int) -> dict:
+    viewer = _my_profile(db, user_id)
+    query = _filtered(db, viewer, user_id, f)
+    sort = f.get("sort") or "newest"
+    if sort == "views":
+        ordered = query.order_by(_views_count().desc(), CustomerProfile.approved_at.desc().nullslast())
+    elif sort == "active":
+        last = select(User.last_active_at).where(User.id == CustomerProfile.user_id).scalar_subquery()
+        ordered = query.order_by(last.desc().nullslast(), CustomerProfile.approved_at.desc().nullslast())
+    else:
+        ordered = query.order_by(CustomerProfile.approved_at.desc().nullslast(), CustomerProfile.id.desc())
+    min_gunas = f.get("min_gunas") or (GOOD_GUNAS if f.get("category") == "HOROSCOPE" else None)
+    if min_gunas or sort == "match":
+        pool = list(db.scalars(ordered.limit(CANDIDATE_POOL)))
+        if min_gunas:
+            pool = [p for p in pool if (horoscope.for_pair(viewer, p) or 0) >= min_gunas]
+        if sort == "match":
+            pool.sort(key=lambda p: score(viewer, p)[0], reverse=True)
+        return {"data": _cards(db, viewer, user_id, pool[offset : offset + limit], True), "total": len(pool)}
+    rows, total = _page_with_total(db, ordered, limit, offset)
+    return {"data": _cards(db, viewer, user_id, [r[0] for r in rows], True), "total": total}
+
+
+def _page_with_total(db: Session, query, limit: int, offset: int) -> tuple[list, int]:
+    """One page of rows plus the total, in one round trip (count(*) OVER () rides along)."""
+    rows = db.execute(query.add_columns(func.count().over()).limit(limit).offset(offset)).all()
+    if rows:
+        return rows, rows[0][-1]
+    if offset == 0:
+        return [], 0
+    return [], db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
+
+
+def categories(db: Session, user_id: int, looking_for: str | None) -> dict:
+    """How many profiles each home-screen category has right now."""
+    viewer = _my_profile(db, user_id)
+    visible = _visible(viewer, user_id, looking_for)
+    # Every category's count in one query (count ... FILTER (WHERE ...)), not one query each.
+    sql_cats = [c for c in CATEGORIES if c != "HOROSCOPE"]
+    row = db.execute(
+        select(func.count(), *[func.count().filter(_category(viewer, c)) for c in sql_cats])
+        .select_from(CustomerProfile)
+        .where(visible)
+    ).one()
+    total = row[0] or 0
+    counts = dict(zip(sql_cats, row[1:], strict=True))
+    if "HOROSCOPE" in CATEGORIES:  # needs each pair's guna score, worked out in Python
+        pool = db.scalars(select(CustomerProfile).where(visible).limit(CANDIDATE_POOL))
+        counts["HOROSCOPE"] = sum(1 for p in pool if (horoscope.for_pair(viewer, p) or 0) >= GOOD_GUNAS)
+    return {
+        "looking_for": "BRIDE" if _wanted_gender(viewer, looking_for) == "FEMALE" else "GROOM",
+        "total": total,
+        "data": [{"code": c, "count": counts[c] or 0} for c in CATEGORIES],
+    }
+
+
+def _record_view(db: Session, user_id: int, viewer: CustomerProfile, p: CustomerProfile) -> None:
+    now = utcnow()
+    stmt = insert(ProfileView).values(viewer_user_id=user_id, profile_id=p.id, times=1, first_viewed_at=now,
+                                      last_viewed_at=now)  # fmt: skip
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["viewer_user_id", "profile_id"],
+        set_={"times": ProfileView.times + 1, "last_viewed_at": now},
+    ).returning(ProfileView.times)
+    times = db.scalar(stmt)
+    if times == 1 and p.user_id:
+        notify(db, p.user_id, "PROFILE_VIEWED", f"{_short(viewer)} viewed your profile", "Send an interest to connect.")
+    db.commit()
+
+
+def profile_views(db: Session, user_id: int, limit: int, offset: int) -> dict:
+    """Who opened my profile, latest first (only live profiles)."""
+    viewer = _my_profile(db, user_id)
+    base = (
+        select(CustomerProfile, ProfileView.times, ProfileView.last_viewed_at)
+        .join(ProfileView, ProfileView.viewer_user_id == CustomerProfile.user_id)
+        .where(ProfileView.profile_id == viewer.id, _visible(viewer, user_id))
+    )
+    rows, total = _page_with_total(db, base.order_by(ProfileView.last_viewed_at.desc()), limit, offset)
+    cards = {c["id"]: c for c in _cards(db, viewer, user_id, [r[0] for r in rows], True)}
+    return {
+        "data": [{"profile": cards[p.id], "times": t, "last_viewed_at": at} for p, t, at, _ in rows],
+        "total": total,
+    }
+
+
+def blocked(db: Session, user_id: int) -> list[dict]:
+    rows = db.execute(
+        select(CustomerProfile, ProfileBlock.reported, ProfileBlock.created_at)
+        .join(ProfileBlock, ProfileBlock.profile_id == CustomerProfile.id)
+        .where(ProfileBlock.user_id == user_id)
+        .order_by(ProfileBlock.created_at.desc())
+    ).all()
+    photos = _first_photos(db, [p.id for p, _, _ in rows])
+    return [
+        {
+            "profile_id": p.id,
+            "profile_code": p.profile_code,
+            "name": _short(p),
+            "photo_url": _photo_url(p.id, photos.get(p.id)),
+            "reported": reported,
+            "blocked_at": at,
+        }
+        for p, reported, at in rows
+    ]
+
+
+def unblock(db: Session, user_id: int, profile_id: int) -> dict:
+    row = db.get(ProfileBlock, (user_id, profile_id))
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return {"blocked": False}
 
 
 def _target(db: Session, user_id: int, profile_id: int) -> CustomerProfile:
@@ -319,7 +566,8 @@ def _contact(db: Session, user_id: int, viewer: CustomerProfile, p: CustomerProf
 def view(db: Session, user_id: int, profile_id: int) -> dict:
     viewer = _my_profile(db, user_id)
     p = _target(db, user_id, profile_id)
-    member = active_membership(db, user_id) is not None
+    _record_view(db, user_id, viewer, p)
+    member = True
     accepted = _accepted_between(db, user_id, viewer.id, p)
     card = _cards(db, viewer, user_id, [p], member)[0]
     photos = db.scalars(
@@ -356,6 +604,7 @@ def view(db: Session, user_id: int, profile_id: int) -> dict:
         "dosham": None if horoscope_hidden else p.dosham,
         "time_of_birth": None if horoscope_hidden else p.time_of_birth,
         "birthplace": None if horoscope_hidden else p.birthplace,
+        "horoscope_url": None if horoscope_hidden or not p.horoscope_key else f"/api/v1/profiles/{p.id}/horoscope",
         "preference": {
             "age_min": p.pref_age_min,
             "age_max": p.pref_age_max,
@@ -369,6 +618,19 @@ def view(db: Session, user_id: int, profile_id: int) -> dict:
         },
         "contact": _contact(db, user_id, viewer, p),
     }
+
+
+def horoscope_visible(db: Session, viewer_id: int, viewer_role: str, p: CustomerProfile) -> bool:
+    """Admins and the owner always; members when the profile is live and the horoscope isn't private
+    (or their interest was accepted)."""
+    if viewer_role == "ADMIN" or p.user_id == viewer_id:
+        return True
+    if viewer_role != "CUSTOMER" or p.status != "APPROVED" or active_membership(db, viewer_id) is None:
+        return False
+    if not p.horoscope_private:
+        return True
+    mine = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == viewer_id))
+    return mine is not None and _accepted_between(db, viewer_id, mine.id, p)
 
 
 def unlock_contact(db: Session, user_id: int, profile_id: int) -> dict:
@@ -438,8 +700,7 @@ def respond(db: Session, user_id: int, interest_id: int, decision: str) -> dict:
 
 
 def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> dict:
-    viewer = _my_profile(db, user_id)
-    member = active_membership(db, user_id) is not None
+    viewer = _my_profile(db, user_id)  # also checks the membership
     sender = CustomerProfile.__table__.alias("sender")
     received_q = (
         select(Interest, sender.c.id.label("other_profile_id"))
@@ -455,10 +716,9 @@ def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> d
         query = received_q.where(Interest.status == "ACCEPTED").union_all(sent_q.where(Interest.status == "ACCEPTED"))
     sub = query.subquery()
     rows = db.execute(select(sub).order_by(sub.c.created_at.desc()).limit(limit).offset(offset)).all()
-    total = db.scalar(select(func.count()).select_from(sub)) or 0
     other_ids = [r[-1] for r in rows]
     profiles = {p.id: p for p in db.scalars(select(CustomerProfile).where(CustomerProfile.id.in_(other_ids)))}
-    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()), member)}
+    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()), True)}
     out = []
     for r in rows:
         m = r._mapping
@@ -480,21 +740,22 @@ def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> d
                 "contact": contact,
             }
         )
-    counts = {
-        "received": db.scalar(
-            select(func.count()).select_from(received_q.where(Interest.status != "DECLINED").subquery())
+
+    # The three tab counts in one query; the current tab's count is also the list total.
+    def count_of(q):
+        return select(func.count()).select_from(q.subquery()).scalar_subquery()
+
+    received_n, sent_n, accepted_n = db.execute(
+        select(
+            count_of(received_q.where(Interest.status != "DECLINED")),
+            count_of(sent_q),
+            count_of(
+                received_q.where(Interest.status == "ACCEPTED").union_all(sent_q.where(Interest.status == "ACCEPTED"))
+            ),
         )
-        or 0,
-        "sent": db.scalar(select(func.count()).select_from(sent_q.subquery())) or 0,
-        "accepted": db.scalar(
-            select(func.count()).select_from(
-                received_q.where(Interest.status == "ACCEPTED")
-                .union_all(sent_q.where(Interest.status == "ACCEPTED"))
-                .subquery()
-            )
-        )
-        or 0,
-    }
+    ).one()
+    counts = {"received": received_n or 0, "sent": sent_n or 0, "accepted": accepted_n or 0}
+    total = counts["received"] if box == "received" else counts["sent"] if box == "sent" else counts["accepted"]
     return {"data": out, "total": total, "counts": counts}
 
 

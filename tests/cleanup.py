@@ -20,6 +20,7 @@ from app.integrations import storage
 _TABLES = ("users", "customer_profiles", "coupon_batches", "leads")
 
 _STEPS = [
+    "DELETE FROM profile_views WHERE viewer_user_id = ANY(:u) OR profile_id = ANY(:p)",
     "DELETE FROM contact_views WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
     "DELETE FROM shortlists WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
     "DELETE FROM profile_blocks WHERE user_id = ANY(:u) OR profile_id = ANY(:p)",
@@ -80,6 +81,12 @@ def since(marker: dict[str, int]) -> None:
         args = {"u": users or [0], "p": profiles or [0], "b": batches or [0], "l": leads or [0]}
         keys = list(
             c.execute(text("SELECT storage_key FROM profile_photos WHERE profile_id = ANY(:p)"), args).scalars()
+        )
+        keys += list(
+            c.execute(
+                text("SELECT horoscope_key FROM customer_profiles WHERE id = ANY(:p) AND horoscope_key IS NOT NULL"),
+                args,
+            ).scalars()
         )
         for sql in _STEPS:
             c.execute(text(sql), args)

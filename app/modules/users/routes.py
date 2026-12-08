@@ -1,12 +1,13 @@
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import CurrentUser, require_auth, require_role
-from app.errors import bad_request, not_found
+from app.errors import bad_request, conflict, not_found
 from app.logger import log, mask_phone
 from app.models import User, Wallet
 from app.modules.auth.schemas import PublicUser
@@ -79,8 +80,14 @@ def deletion_check(current: CurrentUser = Depends(require_auth), db: Session = D
     description="Erases the profile, photos, ID proof and bank details and logs out everywhere. "
     "Payments and earnings stay, anonymised, for tax records.",
 )
-def delete_me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
-    delete_account(db, current.id, "in the app")
+def delete_me(
+    reason: Literal["FOUND_MATCH", "NO_MATCHES", "PRIVACY", "OTHER"] | None = Query(
+        None, description="Why they're leaving (asked on the delete screen)"
+    ),
+    current: CurrentUser = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    delete_account(db, current.id, "in the app" + (f" (reason: {reason})" if reason else ""))
 
 
 admin_router = APIRouter(prefix="/admin", tags=["Admin: Mediators"])
@@ -149,3 +156,22 @@ def set_status(
     log.info("USERS", f"Admin #{admin.id} {action} {target.name} ({target.role}, user #{id})")
     db.refresh(target)
     return UserOut(user=PublicUser.model_validate(target))
+
+
+@admin_router.delete(
+    "/users/{id}",
+    status_code=204,
+    summary="Delete a customer's or mediator's account (same as them deleting it in the app)",
+    description="Erases the profile, photos, ID proof and bank details and logs them out everywhere. "
+    "Payments and earnings stay, anonymised, for tax records. 409 if Haldi still owes a mediator money.",
+)
+def admin_delete_user(id: int, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)):
+    target = db.get(User, id)
+    if target is None or target.deleted_at is not None:
+        raise not_found("User not found")
+    if target.role == "ADMIN":
+        raise bad_request("Admin accounts can't be deleted here")
+    if reasons := blockers(db, target):
+        # The messages are written for the account holder; say who they're about.
+        raise conflict(f"{target.name}: {reasons[0]}")
+    delete_account(db, id, f"by Admin #{admin.id}")

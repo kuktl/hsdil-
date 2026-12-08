@@ -17,10 +17,13 @@ from app.models import (
     User,
     utcnow,
 )
+from app.modules.membership.invoice import number as invoice_number
 from app.modules.notifications.service import notify
 from app.modules.payments import core
 
 GST_RATE = Decimal("0.18")
+# A plan with months = 0 never expires (Platinum). Stored as an end date far in the future.
+LIFETIME_YEARS = 100
 
 
 def rupees(v: Decimal) -> Decimal:
@@ -59,7 +62,8 @@ def plan_dict(p: MembershipPlan) -> dict:
         "name": p.name,
         "months": p.months,
         "price": p.price,
-        "per_month": rupees(p.price / p.months),
+        "per_month": rupees(p.price / p.months) if p.months else p.price,
+        "lifetime": not p.months,
         "interest_limit": p.interest_limit,
         "contact_limit": p.contact_limit,
         "horoscope_limit": p.horoscope_limit,
@@ -124,6 +128,9 @@ def bill(plan: MembershipPlan, discount: Decimal) -> dict:
 
 def quote(db: Session, user_id: int, plan_code: str, coupon_code: str | None) -> dict:
     plan = plan_by_code(db, plan_code)
+    current = active_membership(db, user_id)
+    if current is not None and not current[1].months:
+        raise conflict(f"You already have {current[1].name}, which never expires")
     coupon_info = None
     discount = Decimal("0.00")
     if coupon_code:
@@ -172,14 +179,17 @@ def _activate(db: Session, payment: Payment) -> None:
         carry = max(old.ends_at - now, timedelta(0))
         old.status = "REPLACED"
     m.status, m.starts_at = "ACTIVE", now
-    m.ends_at = _add_months(now, plan.months) + carry
+    if plan.months:
+        m.ends_at = _add_months(now, plan.months) + carry
+    else:
+        m.ends_at = now.replace(year=now.year + LIFETIME_YEARS)
     user = db.get(User, m.user_id)
     notify(
         db,
         m.user_id,
         "MEMBERSHIP_ACTIVE",
         f"Welcome to {plan.name}",
-        f"Valid till {m.ends_at:%d %b %Y}."
+        ("Your plan never expires." if not plan.months else f"Valid till {m.ends_at:%d %b %Y}.")
         + (f" {plan.contact_limit} contact numbers included." if plan.contact_limit else ""),
     )
     if m.coupon_id:
@@ -303,8 +313,19 @@ def my_membership(db: Session, user_id: int) -> dict:
             "starts_at": m.starts_at,
             "ends_at": m.ends_at,
             "days_left": max((m.ends_at - utcnow()).days, 0),
+            "lifetime": not plan.months,
             **usage(db, m),
         }
+    else:
+        last = db.execute(
+            select(Membership, MembershipPlan)
+            .join(MembershipPlan, MembershipPlan.id == Membership.plan_id)
+            .where(Membership.user_id == user_id, Membership.starts_at.is_not(None), Membership.status != "FAILED")
+            .order_by(Membership.ends_at.desc())
+            .limit(1)
+        ).first()
+        if last is not None:
+            out["expired"] = {"plan": plan_dict(last[1]), "ended_at": last[0].ends_at}
     rows = db.execute(
         select(PartnerCoupon, MembershipPlan.name, Membership.discount)
         .join(MembershipPlan, MembershipPlan.id == PartnerCoupon.plan_id)
@@ -329,6 +350,7 @@ def history(db: Session, user_id: int) -> list[dict]:
     return [
         {
             "membership_id": m.id,
+            "invoice_number": invoice_number(m, p.paid_at),
             "plan_name": name,
             "total": m.total,
             "gst": m.gst,

@@ -2,14 +2,15 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import CurrentUser, require_auth, require_role
 from app.modules.common import CamelModel
-from app.modules.membership import service
+from app.modules.membership import invoice, service
 
 PlanCode = Literal["SILVER", "GOLD", "PLATINUM"]
 Method = Literal["UPI", "CARD", "NETBANKING"]
@@ -18,7 +19,8 @@ Method = Literal["UPI", "CARD", "NETBANKING"]
 class PlanOut(CamelModel):
     code: str
     name: str
-    months: int
+    months: int = Field(description="0 = never expires")
+    lifetime: bool
     price: Decimal
     per_month: Decimal
     interest_limit: int | None = Field(description="null = unlimited")
@@ -104,6 +106,7 @@ class ActiveMembership(CamelModel):
     starts_at: datetime
     ends_at: datetime
     days_left: int
+    lifetime: bool
     interests_used: int
     contacts_used: int
 
@@ -115,14 +118,21 @@ class UsedCoupon(CamelModel):
     saved: Decimal
 
 
+class ExpiredMembership(CamelModel):
+    plan: PlanOut
+    ended_at: datetime
+
+
 class MyMembershipOut(CamelModel):
     name: str
     active: ActiveMembership | None
+    expired: ExpiredMembership | None = Field(None, description="The last plan, when none is active (renew screen)")
     coupons: list[UsedCoupon]
 
 
 class InvoiceOut(CamelModel):
     membership_id: int
+    invoice_number: str
     plan_name: str
     total: Decimal
     gst: Decimal
@@ -186,3 +196,50 @@ def mine(me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)
 @router.get("/me/membership/invoices", response_model=InvoiceList, summary="My paid membership orders")
 def invoices(me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
     return {"data": service.history(db, me.id)}
+
+
+class InvoiceLink(CamelModel):
+    url: str
+
+
+def _invoice_url(request: Request, membership_id: int, user_id: int | None) -> dict:
+    base = str(request.base_url).rstrip("/")
+    token = invoice.sign(membership_id, user_id)
+    return {"url": f"{base}/api/v1/invoices/{membership_id}?t={token}"}
+
+
+@router.post(
+    "/me/membership/invoices/{membership_id}/link",
+    response_model=InvoiceLink,
+    summary="A 5-minute link to my invoice page (opens in the browser; Save as PDF there)",
+)
+def my_invoice_link(
+    membership_id: int, request: Request, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)
+):
+    invoice.check(db, membership_id, me.id)
+    return _invoice_url(request, membership_id, me.id)
+
+
+@router.post(
+    "/admin/memberships/{membership_id}/invoice/link",
+    response_model=InvoiceLink,
+    tags=["Admin: Memberships"],
+    summary="A 5-minute link to a customer's invoice page",
+)
+def admin_invoice_link(
+    membership_id: int,
+    request: Request,
+    _: CurrentUser = Depends(require_role("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    invoice.check(db, membership_id, None)
+    return _invoice_url(request, membership_id, None)
+
+
+@router.get("/invoices/{membership_id}", response_class=HTMLResponse, include_in_schema=False)
+def invoice_page(membership_id: int, t: str = Query(..., max_length=1000), db: Session = Depends(get_db)):
+    user_id = invoice.read_token(t, membership_id)
+    return HTMLResponse(
+        invoice.render(db, membership_id, user_id),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"},
+    )

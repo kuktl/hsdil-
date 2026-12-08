@@ -215,16 +215,16 @@ def main() -> int:
         d,
     )
 
-    # At most 5 photos
-    for _ in range(4):
+    # At most 6 photos
+    for _ in range(5):
         s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
-    check("photos 2 to 5 are added", s == 201 and len(d["profile"]["photos"]) == 5, d)
+    check("photos 2 to 6 are added", s == 201 and len(d["profile"]["photos"]) == 6, d)
     s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
-    check("a 6th photo is refused (409)", s == 409, d)
+    check("a 7th photo is refused (409)", s == 409, d)
     s, d = req("DELETE", f"/me/profile/photos/{photo['id']}", cust)
     check(
-        "deleting photo 1: the others move up to positions 1-4",
-        s == 200 and [ph["position"] for ph in d["profile"]["photos"]] == [1, 2, 3, 4],
+        "deleting photo 1: the others move up to positions 1-5",
+        s == 200 and [ph["position"] for ph in d["profile"]["photos"]] == [1, 2, 3, 4, 5],
         d,
     )
 

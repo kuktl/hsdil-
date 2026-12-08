@@ -8,7 +8,8 @@ from app.errors import bad_request, conflict, forbidden, not_found
 from app.integrations import storage
 from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
-from app.modules.notifications.service import notify, notify_admins
+from app.modules.matching.service import tags
+from app.modules.notifications.service import notify, notify_admins, notify_new_match
 
 # What the app's six steps ask for before a profile can be submitted.
 REQUIRED = [
@@ -36,9 +37,10 @@ FIELDS = [
     "diet", "about", "family_type", "family_values", "contact_person", "education_field", "college", "dosham",
     "hide_income", "horoscope_private", "blur_photos", "pref_age_min", "pref_age_max", "pref_height_min_cm",
     "pref_height_max_cm", "pref_communities", "pref_locations", "pref_education", "pref_marital_status",
+    "country", "job_sector",
 ]  # fmt: skip
 SWITCHES = ("hide_income", "horoscope_private", "blur_photos")
-MAX_PHOTOS = 5
+MAX_PHOTOS = 6
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
 
@@ -118,6 +120,7 @@ def profile_dict(db: Session, p: CustomerProfile) -> dict:
         "user_id": p.user_id,
         "missing_fields": missing,
         "is_complete": not missing,
+        "has_horoscope": bool(p.horoscope_key),
         "photos": [
             {
                 "id": ph.id,
@@ -137,10 +140,13 @@ def profile_dict(db: Session, p: CustomerProfile) -> dict:
 
 
 def summary(db: Session, user_id: int) -> dict | None:
-    p = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == user_id))
-    if p is None:
+    photo_count = (
+        select(func.count()).select_from(ProfilePhoto).where(ProfilePhoto.profile_id == CustomerProfile.id)
+    ).scalar_subquery()
+    row = db.execute(select(CustomerProfile, photo_count).where(CustomerProfile.user_id == user_id)).first()
+    if row is None:
         return None
-    photos = len(_photos(db, p.id))
+    p, photos = row
     return {
         "id": p.id,
         "profile_code": p.profile_code,
@@ -228,6 +234,7 @@ def set_status(db: Session, admin_id: int, p: CustomerProfile, status: str, note
         missing = missing_fields(p, len(_photos(db, p.id)), needs_terms=True)
         if missing:
             raise conflict(f"Can't approve: {len(missing)} required item(s) are empty ({', '.join(missing[:5])})")
+    first_approval = status == "APPROVED" and p.approved_at is None
     p.status, p.status_note = status, (note.strip() if note else None)
     if status == "APPROVED":
         p.approved_at, p.approved_by_id = utcnow(), admin_id
@@ -238,6 +245,17 @@ def set_status(db: Session, admin_id: int, p: CustomerProfile, status: str, note
             "HIDDEN": ("Your profile is hidden", p.status_note or "Contact Haldi Matrimony support for details."),
         }
         notify(db, p.user_id, f"PROFILE_{status}", *messages[status])
+    if first_approval and p.gender:
+        # "Get alerts": members following one of this profile's categories hear about it.
+        who = "bride" if p.gender == "FEMALE" else "groom"
+        notify_new_match(
+            db,
+            p.id,
+            p.gender,
+            tags(p),
+            f"New {who} in your alerts",
+            f"{p.name}, {p.profession or 'just joined'}{', ' + p.city if p.city else ''}. Open Haldi to see them.",
+        )
     db.commit()
     log.success(
         "PROFILES",
@@ -368,6 +386,51 @@ def delete_photo(db: Session, p: CustomerProfile, photo_id: int) -> dict:
     storage.delete(key)
     log.info("PROFILES", f"Photo removed from profile {p.profile_code}")
     return profile_dict(db, p)
+
+
+def _horoscope_type(data: bytes) -> tuple[str, str] | None:
+    if data[:5] == b"%PDF-":
+        return "application/pdf", "pdf"
+    return _image_type(data)
+
+
+def set_horoscope(db: Session, p: CustomerProfile, data: bytes) -> dict:
+    if not data:
+        raise bad_request("The file is empty")
+    if len(data) > MAX_PHOTO_BYTES:
+        raise bad_request("The file must be smaller than 5 MB")
+    kind = _horoscope_type(data)
+    if kind is None:
+        raise bad_request("Upload a photo (JPEG, PNG, WEBP) or a PDF of the horoscope")
+    content_type, ext = kind
+    key = f"profiles/{p.id}/horoscope-{secrets.token_hex(8)}.{ext}"
+    storage.save(key, data)
+    old, p.horoscope_key, p.horoscope_type = p.horoscope_key, key, content_type
+    db.commit()
+    if old:
+        storage.delete(old)
+    log.info("PROFILES", f"Horoscope uploaded for profile {p.profile_code} ({content_type})")
+    return profile_dict(db, p)
+
+
+def remove_horoscope(db: Session, p: CustomerProfile) -> dict:
+    old, p.horoscope_key, p.horoscope_type = p.horoscope_key, None, None
+    db.commit()
+    if old:
+        storage.delete(old)
+    return profile_dict(db, p)
+
+
+def read_horoscope(db: Session, viewer_id: int, viewer_role: str, profile_id: int) -> tuple[bytes, str]:
+    from app.modules.matching.service import horoscope_visible
+
+    p = get_profile(db, profile_id)
+    if not horoscope_visible(db, viewer_id, viewer_role, p):
+        raise forbidden("You can't see this horoscope")
+    data = storage.read(p.horoscope_key) if p.horoscope_key else None
+    if data is None:
+        raise not_found("No horoscope uploaded")
+    return data, p.horoscope_type or "application/octet-stream"
 
 
 def read_photo(db: Session, viewer_id: int, viewer_role: str, profile_id: int, photo_id: int) -> tuple[bytes, str]:

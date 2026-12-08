@@ -143,6 +143,29 @@ def main() -> int:
     fam = login(phone(), "CUSTOMER", "Family One")["accessToken"]
     s, co = req("POST", "/me/membership/checkout", fam, json={"planCode": "GOLD", "couponCode": cards_a[0]["code"]})
     req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", fam)
+    print("  -- Invoice page --")
+    s, inv = req("GET", "/me/membership/invoices", fam)
+    check(
+        "the paid order is in my invoices, numbered",
+        s == 200 and inv["data"][0]["invoiceNumber"].startswith("HM-"),
+        inv,
+    )
+    mid = inv["data"][0]["membershipId"]
+    s, link = req("POST", f"/me/membership/invoices/{mid}/link", fam)
+    check("the app gets a 5-minute invoice link", s == 200 and "?t=" in link.get("url", ""), link)
+    page = httpx.get(link["url"], timeout=60)
+    check(
+        "...which opens as a printable page with the total",
+        page.status_code == 200 and "Tax invoice" in page.text and "Save as PDF" in page.text,
+        page.status_code,
+    )
+    s, _ = req("POST", f"/me/membership/invoices/{mid}/link", login(phone())["accessToken"])
+    check("someone else can't get my invoice (404)", s == 404, s)
+    s, alink = req("POST", f"/admin/memberships/{mid}/invoice/link", admin)
+    check("admin can open any invoice", s == 200 and httpx.get(alink["url"], timeout=60).status_code == 200, alink)
+    forged = httpx.get(link["url"].split("?t=")[0] + "?t=forged", timeout=60)
+    check("a forged invoice link is refused (401)", forged.status_code == 401, forged.status_code)
+
     s, d = req("GET", "/me/deletion", med_a)
     check("earnings waiting: can't delete yet, with the reason", s == 200 and not d["canDelete"] and d["reasons"], d)
     s, d = req("DELETE", "/me", med_a)
@@ -169,10 +192,28 @@ def main() -> int:
     s, d = req("DELETE", "/me", admin)
     check("an admin can't delete their account here (403)", s == 403, d)
 
+    print("  -- Admin deletes someone's account from the dashboard --")
+    gone = login(phone(), "CUSTOMER", "Deleted By Admin")
+    gone_id = gone["user"]["id"]
+    s, d = req("DELETE", f"/admin/users/{gone_id}", gone["accessToken"])
+    check("a customer can't use the admin delete (403)", s == 403, d)
+    s, d = req("DELETE", f"/admin/users/{gone_id}", admin)
+    check("admin deletes a customer's account (204)", s == 204, d)
+    s, d = req("POST", "/auth/refresh", json={"refreshToken": gone["refreshToken"]})
+    check("...their app is logged out everywhere", s == 401, d)
+    s, d = req("DELETE", f"/admin/users/{gone_id}", admin)
+    check("...deleting again says not found (404)", s == 404, d)
+    s, d = req("DELETE", f"/admin/users/{med_a_id}", admin)
+    check(
+        "admin can't delete a mediator Haldi still owes (409)", s == 409 and "Owed Mediator" in d["error"]["message"], d
+    )
+    s, d = req("DELETE", "/admin/users/1", admin)
+    check("admin accounts can't be deleted (400)", s in (400, 404), d)
+
     print("  -- Website membership with a printed coupon --")
     fam3 = login(phone(), "CUSTOMER", "Web Family")["accessToken"]
     s, co = req("POST", "/me/membership/checkout", fam3, json={"planCode": "GOLD", "couponCode": cards_a[1]["code"]})
-    check("checkout with the card's code: ₹7,669", s == 201 and co["order"]["amount"] == "7669.00", co)
+    check("checkout with the card's code: ₹1,769", s == 201 and co["order"]["amount"] == "1769.00", co)
     pid = co["order"]["paymentId"]
     s, link = req("POST", f"/payments/{pid}/checkout-link", fam3, json={"returnUrl": BASE + "/membership?done=1"})
     check("payment link that returns to the website", s == 200 and "/checkout?t=" in link.get("url", ""), link)

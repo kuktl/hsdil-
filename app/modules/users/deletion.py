@@ -63,6 +63,8 @@ def delete_account(db: Session, user_id: int, how: str) -> None:
     profile = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == user.id))
     if profile is not None:
         files += db.scalars(select(ProfilePhoto.storage_key).where(ProfilePhoto.profile_id == profile.id)).all()
+        if profile.horoscope_key:
+            files.append(profile.horoscope_key)
         db.delete(profile)  # photos, interests received, shortlists and blocks of it go with it
 
     pp = db.get(PartnerProfile, user.id)
@@ -101,4 +103,4 @@ def delete_account(db: Session, user_id: int, how: str) -> None:
             storage.delete(key)
         except Exception as e:  # the account is already deleted; a leftover file is logged, not fatal
             log.warn("ACCOUNT", f"Couldn't delete file {key}: {e}")
-    log.info("ACCOUNT", f"{user.role.title()} #{user.id} ({mask_phone(old_phone)}) deleted their account {how}")
+    log.info("ACCOUNT", f"{user.role.title()} #{user.id} ({mask_phone(old_phone)}) account was deleted {how}")

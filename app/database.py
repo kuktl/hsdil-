@@ -45,8 +45,10 @@ logging.getLogger("sqlalchemy.pool").setLevel(logging.CRITICAL)
 
 # Each database round trip is expensive over the internet, so a connection is only pinged
 # before use when it has been idle long enough to have been dropped (instead of pool_pre_ping
-# on every checkout).
-_PING_AFTER_IDLE_SECONDS = 30
+# on every checkout). The Supabase pooler has been seen dropping connections idle for ~20 s,
+# which surfaced as a random 500 on the next request; 10 s keeps that from happening and costs
+# one round trip (~40 ms) only on the first request after a quiet spell.
+_PING_AFTER_IDLE_SECONDS = 10
 
 
 @event.listens_for(engine, "checkin")

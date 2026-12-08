@@ -12,6 +12,11 @@ from app.modules.matching import service
 from app.utils import Page, pagination
 
 InterestStatus = Literal["PENDING", "ACCEPTED", "DECLINED"]
+Category = Literal[
+    "NRI", "NEW", "NEAR", "SOFTWARE", "GOVERNMENT", "BUSINESS", "SELF_EMPLOYED", "AGRICULTURE",
+    "DIVORCEE", "SECOND_MARRIAGE", "HOROSCOPE", "VERIFIED", "RECENT",
+]  # fmt: skip
+LookingFor = Literal["BRIDE", "GROOM"]
 
 
 class MatchCard(CamelModel):
@@ -22,10 +27,18 @@ class MatchCard(CamelModel):
     height_cm: int | None
     profession: str | None
     city: str | None
+    country: str | None
+    nri: bool
+    job_sector: str | None
     caste: str | None
     mother_tongue: str | None
+    marital_status: str | None
     verified: bool
+    featured: bool = Field(description="A Platinum member's profile")
     is_new: bool
+    joined_at: datetime | None
+    last_active_at: datetime | None
+    tags: list[Category] = Field(description="Categories this profile belongs to (the inbox groups by these)")
     match_percent: int
     gunas: float | None = Field(description="Horoscope match out of 36 (null when a birth star is missing)")
     preferences_met: int
@@ -70,10 +83,8 @@ class Preference(CamelModel):
 class ProfileView(MatchCard):
     full_name: str
     photos: list[str]
-    last_active_at: datetime | None
     about: str | None
     religion: str | None
-    marital_status: str | None
     diet: str | None
     education: str | None
     education_field: str | None
@@ -94,8 +105,46 @@ class ProfileView(MatchCard):
     dosham: str | None
     time_of_birth: time | None
     birthplace: str | None
+    horoscope_url: str | None = Field(description="The uploaded horoscope file, when there is one and it's visible")
     preference: Preference
     contact: Contact
+
+
+class CategoryCount(CamelModel):
+    code: Category
+    count: int
+
+
+class CategoryList(CamelModel):
+    looking_for: LookingFor
+    total: int
+    data: list[CategoryCount]
+
+
+class Viewer(CamelModel):
+    profile: MatchCard
+    times: int
+    last_viewed_at: datetime
+
+
+class ViewerList(CamelModel):
+    data: list[Viewer]
+    page: int
+    limit: int
+    total: int
+
+
+class BlockedProfile(CamelModel):
+    profile_id: int
+    profile_code: str
+    name: str
+    photo_url: str | None
+    reported: bool
+    blocked_at: datetime
+
+
+class BlockedList(CamelModel):
+    data: list[BlockedProfile]
 
 
 class InterestResult(CamelModel):
@@ -179,6 +228,14 @@ def search(
     min_gunas: int | None = Query(
         None, alias="minGunas", ge=1, le=36, description="Only horoscopes matching this well"
     ),
+    category: Category | None = Query(None, description="A home-screen category"),
+    country: str | None = Query(None, max_length=60, description="e.g. USA, UK, Canada"),
+    joined: Literal["today", "week", "month"] | None = Query(None, description="Joined within"),
+    with_photo: bool = Query(False, alias="withPhoto"),
+    sort: Literal["newest", "match", "views", "active"] = Query("newest"),
+    looking_for: LookingFor | None = Query(
+        None, alias="lookingFor", description="Brides or grooms (default: the opposite of my profile)"
+    ),
     page: Page = Depends(pagination),
     me: CurrentUser = Depends(customer_only),
     db: Session = Depends(get_db),
@@ -192,8 +249,35 @@ def search(
         "education": _csv(education),
         "marital_status": _csv(marital_status),
         "min_gunas": min_gunas,
+        "category": category,
+        "country": country,
+        "joined": joined,
+        "with_photo": with_photo,
+        "sort": sort,
+        "looking_for": looking_for,
     }
     return {**service.search(db, me.id, filters, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@router.get("/browse/categories", response_model=CategoryList, summary="Home categories with profile counts")
+def categories(
+    looking_for: LookingFor | None = Query(None, alias="lookingFor"),
+    me: CurrentUser = Depends(customer_only),
+    db: Session = Depends(get_db),
+):
+    return service.categories(db, me.id, looking_for)
+
+
+@router.get("/me/profile-views", response_model=ViewerList, summary="Who viewed my profile")
+def profile_views(
+    page: Page = Depends(pagination), me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)
+):
+    return {**service.profile_views(db, me.id, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@router.get("/me/blocked", response_model=BlockedList, summary="Profiles I blocked")
+def blocked(me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return {"data": service.blocked(db, me.id)}
 
 
 @router.get(
@@ -232,6 +316,11 @@ def remove_shortlist(profile_id: int, me: CurrentUser = Depends(customer_only), 
 @router.post("/matches/{profile_id}/block", response_model=BlockOut, summary="Block (and optionally report) a profile")
 def block(profile_id: int, data: BlockIn, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
     return service.block(db, me.id, profile_id, data.reason, data.report)
+
+
+@router.delete("/matches/{profile_id}/block", response_model=BlockOut, summary="Unblock a profile")
+def unblock(profile_id: int, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
+    return service.unblock(db, me.id, profile_id)
 
 
 @router.get("/interests", response_model=InterestList, summary="Interests I received, sent, or that were accepted")
