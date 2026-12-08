@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     PORT: int = 4001
     CORS_ORIGINS: str = ""
     SITE_URL: str = "https://haldimatrimony.com"
+    SUPPORT_EMAIL: str = "support@haldimatrimony.com"
+    # Shown on the privacy policy (India's DPDP Act asks for a named contact for complaints).
+    GRIEVANCE_OFFICER: str = "To be named before launch"
 
     DATABASE_URL: str
     DATABASE_SSL_ROOT_CERT: str = ""
@@ -31,6 +34,9 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
     UPLOAD_DIR: str = "uploads"
+    # App-store reviewers can't receive our SMS. "phone:code,phone:code" logs those numbers in
+    # with a fixed code and sends no SMS. Use numbers nobody owns, and only these accounts.
+    REVIEW_LOGINS: str = ""
 
     @field_validator("DATABASE_URL")
     @classmethod
@@ -67,6 +73,11 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def review_logins(self) -> dict[str, str]:
+        pairs = (p.split(":", 1) for p in self.REVIEW_LOGINS.split(",") if ":" in p)
+        return {phone.strip(): code.strip() for phone, code in pairs if phone.strip() and len(code.strip()) == 6}
 
     @property
     def is_production(self) -> bool:

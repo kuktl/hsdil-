@@ -1,5 +1,5 @@
 """End-to-end checks for the app's money and matching flows (fake payment provider):
-mediator sign-up and ID check, coupon packs, selling codes, customer membership with a
+mediator sign-up and ID check, printed coupon batches, selling codes, customer membership with a
 coupon, the mediator's bonus and payouts, matches, interests, contacts, shortlist, blocking.
 
 Requires a running server:  python -m tests.marketplace
@@ -123,6 +123,7 @@ def cleanup() -> None:
             "DELETE FROM partner_ledger WHERE mediator_id = ANY(:u)",
             "DELETE FROM payouts WHERE mediator_id = ANY(:u)",
             "DELETE FROM partner_coupons WHERE mediator_id = ANY(:u)",
+            "DELETE FROM coupon_print_batches WHERE mediator_id = ANY(:u)",
             "DELETE FROM pack_orders WHERE mediator_id = ANY(:u)",
             "DELETE FROM partner_profiles WHERE user_id = ANY(:u)",
             "DELETE FROM payments WHERE mediator_id = ANY(:u)",
@@ -157,17 +158,8 @@ def main() -> int:
     s, me = req("GET", "/partner/me", med)
     check("new mediator starts unverified", s == 200 and me["kycStatus"] == "NOT_SUBMITTED", me)
     check("partner code and referral link", me["partnerCode"] == f"MED-{med_id:04d}" and "/r/RK" in me["referralLink"])
-    s, cat = req("GET", "/partner/packs", med)
-    gold = next(t for t in cat["tiers"] if t["plan"]["code"] == "GOLD")
-    bureau = next(p for p in gold["packs"] if p["name"] == "Bureau")
-    check(
-        "Gold Bureau pack: 25 × ₹600, bonus ₹900",
-        bureau["size"] == 25 and bureau["unitPrice"] == "600.00" and gold["bonus"] == "900.00",
-        gold,
-    )
-    check("Pro pack shows its saving", next(p for p in gold["packs"] if p["name"] == "Pro")["savePercent"] == 29)
-    s, d = req("POST", "/partner/pack-orders", med, json={"packId": bureau["id"], "quantity": 1})
-    check("buying is blocked until the ID is verified", s == 403, d)
+    s, d = req("GET", "/partner/packs", med)
+    check("mediators can't buy packs in the app any more", s == 404, d)
     s, d = req(
         "POST",
         "/partner/registration",
@@ -200,26 +192,63 @@ def main() -> int:
     s, d = req("POST", f"/admin/partners/{med_id}/kyc", admin, json={"decision": "VERIFIED"})
     check("Admin verifies", s == 200 and d["kycStatus"] == "VERIFIED", d)
 
-    print("  -- Coupon packs --")
-    s, buy = req("POST", "/partner/pack-orders", med, json={"packId": bureau["id"], "quantity": 1, "method": "UPI"})
-    check("pack order: ₹15,000 + ₹2,700 GST = ₹17,700", s == 201 and buy["order"]["total"] == "17700.00", buy)
-    pay_id, order_id = buy["payment"]["paymentId"], buy["order"]["id"]
-    s, d = req("POST", f"/payments/{pay_id}/fake-pay?outcome=fail", med)
-    check("a failed payment is recorded", d["status"] == "FAILED", d)
-    s, d = req("GET", f"/partner/pack-orders/{order_id}", med)
-    check("the order shows failed, no codes", d["status"] == "FAILED" and d["sampleCodes"] == [], d)
-    s, retry = req("POST", f"/partner/pack-orders/{order_id}/retry", med, json={"method": "UPI"})
-    s, d = req("POST", f"/payments/{retry['paymentId']}/fake-pay", med)
-    check("retry paid", d["status"] == "PAID", d)
-    s, d = req("GET", f"/partner/pack-orders/{order_id}", med)
-    check(
-        "25 codes like HALDI-RK-XXXX",
-        d["status"] == "PAID" and d["couponCount"] == 25 and d["sampleCodes"][0].startswith("HALDI-RK-"),
-        d,
+    print("  -- Printed coupons from Admin --")
+    s, d = req("POST", "/admin/coupon-batches", admin, json={"mediatorId": med_id, "planCode": "GOLD", "count": 0})
+    check("a batch of 0 is refused", s == 400, d)
+    s, d = req("POST", "/admin/coupon-batches", admin, json={"mediatorId": 0, "planCode": "GOLD", "count": 5})
+    check("an unknown mediator is refused (404)", s == 404, d)
+    s, d = req("POST", "/admin/coupon-batches", med, json={"mediatorId": med_id, "planCode": "GOLD", "count": 5})
+    check("a mediator can't make coupons (403)", s == 403, d)
+    s, batch = req(
+        "POST",
+        "/admin/coupon-batches",
+        admin,
+        json={"mediatorId": med_id, "planCode": "GOLD", "count": 25, "note": "Karimnagar visit"},
     )
-    s, d = req("POST", f"/payments/{retry['paymentId']}/fake-pay", med)
+    bid = batch.get("id")
+    check(
+        "Admin makes 25 Gold coupons for the mediator, cards C<batch>-001 to -025",
+        s == 201
+        and batch["count"] == 25
+        and batch["inStock"] == 25
+        and batch["firstCard"] == f"C{bid}-001"
+        and batch["lastCard"] == f"C{bid}-025"
+        and batch["printedAt"] is None,
+        batch,
+    )
+    s, sheet = req("GET", f"/admin/coupon-batches/{bid}", admin)
+    cards = sheet.get("coupons", [])
+    check(
+        "the print sheet lists 25 cards with codes like HALDI-RK-XXXX",
+        len(cards) == 25
+        and len({x["code"] for x in cards}) == 25
+        and all(x["code"].startswith("HALDI-RK-") and x["status"] == "AVAILABLE" for x in cards)
+        and cards[2]["cardNo"] == f"C{bid}-003",
+        cards[:3],
+    )
+    s, d = req("POST", f"/admin/coupon-batches/{bid}/printed", admin)
+    check("printing is recorded", s == 200 and d["printCount"] == 1 and d["printedAt"], d)
+    s, d = req("POST", f"/admin/coupon-batches/{bid}/handed-over", admin)
+    check("handing over is recorded", s == 200 and d["handedOverAt"], d)
+    s, d = req("POST", f"/admin/coupon-batches/{bid}/handed-over", admin)
+    check("handing over twice is refused (409)", s == 409, d)
+    s, d = req("GET", "/me/notifications?page=1&limit=10", med)
+    kinds = {n["kind"] for n in d.get("data", [])}
+    check("the mediator was told both times", {"COUPONS_ISSUED", "COUPONS_HANDED_OVER"} <= kinds, kinds)
     s, lst = req("GET", "/partner/coupons?limit=100", med)
-    check("paying twice doesn't add codes twice", lst["counts"]["available"] == 25, lst["counts"])
+    check(
+        "the mediator sees 25 coupons with card numbers, nothing paid",
+        lst["counts"]["available"] == 25 and lst["data"][0]["cardNo"] and lst["data"][0]["unitCost"] == "0.00",
+        lst["counts"],
+    )
+    s, d = req("GET", f"/partner/coupons?q=C{bid}-003", med)
+    check("the mediator can find a card by its number", d["total"] == 1 and d["data"][0]["code"] == cards[2]["code"], d)
+    s, extra = req(
+        "POST", "/admin/coupon-batches", admin, json={"mediatorId": med_id, "planCode": "SILVER", "count": 2}
+    )
+    s, d = req("DELETE", f"/admin/coupon-batches/{extra['id']}", admin)
+    s, d = req("GET", f"/admin/coupon-batches?mediatorId={med_id}", admin)
+    check("a batch made by mistake can be deleted", d["total"] == 1 and d["data"][0]["id"] == bid, d)
 
     print("  -- Selling --")
     s, nxt = req("GET", "/partner/coupons/next?tier=GOLD", med)
@@ -228,7 +257,11 @@ def main() -> int:
     s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json=sale)
     check("can't charge more than the coupon value", s == 400 and d["error"]["details"][0]["field"] == "price", d)
     s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json={**sale, "price": 1000})
-    check("sold for ₹1,000 (profit ₹400)", s == 200 and d["status"] == "SOLD" and d["profit"] == "400.00", d)
+    check(
+        "sold for ₹1,000 (all of it is the mediator's)",
+        s == 200 and d["status"] == "SOLD" and d["profit"] == "1000.00",
+        d,
+    )
     s, other = req("GET", "/partner/coupons/next?tier=GOLD", med)
     oid = other["coupon"]["id"]
     req("POST", f"/partner/coupons/{oid}/sell", med, json={**sale, "name": "Anusha P", "price": 1200})
@@ -450,11 +483,17 @@ def main() -> int:
     row = next((r for r in d["data"] if r["id"] == med_id), {})
     check(
         "mediator figures",
-        row.get("codesBought") == 25 and row.get("redeemed") == 1 and row.get("paidOut") == "900.00",
+        row.get("codesIssued") == 25 and row.get("redeemed") == 1 and row.get("paidOut") == "900.00",
         row,
     )
     s, d = req("GET", f"/admin/partner-coupons?mediatorId={med_id}&status=REDEEMED", admin)
-    check("admin sees the redeemed code", d["total"] == 1 and d["data"][0]["code"] == code["code"], d)
+    check(
+        "admin sees the redeemed code and its card",
+        d["total"] == 1 and d["data"][0]["code"] == code["code"] and d["data"][0]["cardNo"].startswith(f"C{bid}-"),
+        d,
+    )
+    s, d = req("DELETE", f"/admin/coupon-batches/{bid}", admin)
+    check("a batch with a used card can't be deleted (409)", s == 409, d)
     s, d = req("GET", "/admin/memberships?q=Karthik", admin)
     check("admin sees the groom's membership", any(m["customerId"] == groom_id for m in d["data"]), d)
     s, plans = req("GET", "/admin/plans", admin)

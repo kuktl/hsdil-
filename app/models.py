@@ -69,6 +69,8 @@ class User(Base):
     created_by_id: Mapped[int | None] = mapped_column(Integer)
     referred_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     last_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Set when the person deleted their account; the row stays, anonymised, for tax records.
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = updated_at()
 
@@ -414,6 +416,24 @@ class PackOrder(Base):
     created_at: Mapped[datetime] = created_at()
 
 
+class CouponPrintBatch(Base):
+    """Coupons Admin generated for one mediator, printed as cards and handed over in person."""
+
+    __tablename__ = "coupon_print_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("membership_plans.id"), nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200))
+    created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = created_at()
+    printed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    print_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    handed_over_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
 class PartnerCoupon(Base):
     __tablename__ = "partner_coupons"
     __table_args__ = (Index("partner_coupons_mediator_status_idx", "mediator_id", "status"),)
@@ -422,7 +442,10 @@ class PartnerCoupon(Base):
     code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)
     mediator_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     plan_id: Mapped[int] = mapped_column(ForeignKey("membership_plans.id"), nullable=False)
-    order_id: Mapped[int] = mapped_column(ForeignKey("pack_orders.id"), nullable=False)
+    # Old coupons came from a pack the mediator bought; new ones from a printed batch.
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("pack_orders.id"))
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("coupon_print_batches.id"), index=True)
+    card_no: Mapped[str | None] = mapped_column(String(20), unique=True)
     unit_cost: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="AVAILABLE")
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)

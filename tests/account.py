@@ -1,0 +1,216 @@
+"""End-to-end checks for the app-store basics and the website: deleting an account, the
+reviewer login, the privacy/terms/delete/membership pages, and paying with a printed coupon
+on the website.
+
+Requires a running server:  python -m tests.account
+"""
+
+import contextlib
+import os
+import random
+import sys
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+from sqlalchemy import delete, select
+
+from app.config import settings
+from app.database import SessionLocal
+from app.models import CustomerProfile, OtpCode, PartnerCoupon, ProfilePhoto, User
+from app.modules.auth import otp
+from tests import cleanup
+
+with contextlib.suppress(AttributeError):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+load_dotenv()
+BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
+client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
+web = httpx.Client(base_url=BASE, timeout=60)
+PNG = b"\x89PNG\r\n\x1a\n"
+passed = failed = 0
+
+
+def check(name: str, ok: bool, info=None) -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+        print(f"  pass  {name}")
+    else:
+        failed += 1
+        print(f"  FAIL  {name}  {info if info is not None else ''}")
+
+
+def req(method: str, path: str, token: str | None = None, **kw):
+    headers = kw.pop("headers", {})
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    r = client.request(method, path, headers=headers, **kw)
+    if r.status_code == 204:
+        return 204, {}
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, r
+
+
+def phone() -> str:
+    return "9" + str(random.randint(100000000, 999999999))
+
+
+def login(number: str, role: str = "CUSTOMER", name: str = "Test") -> dict:
+    s, sent = req("POST", "/auth/otp/send", json={"phone": number})
+    s, v = req("POST", "/auth/otp/verify", json={"phone": number, "code": sent["devCode"]})
+    if v.get("isNewUser"):
+        s, v = req(
+            "POST", "/auth/otp/complete-signup", json={"signupToken": v["signupToken"], "role": role, "name": name}
+        )
+    return v
+
+
+def mediator_with_cards(admin: str, name: str, count: int) -> tuple[str, int, list[dict]]:
+    number = phone()
+    s, d = req("POST", "/admin/mediators", admin, json={"name": name, "phone": number})
+    med_id = d["user"]["id"]
+    med = login(number)["accessToken"]
+    s, b = req("POST", "/admin/coupon-batches", admin, json={"mediatorId": med_id, "planCode": "GOLD", "count": count})
+    s, sheet = req("GET", f"/admin/coupon-batches/{b['id']}", admin)
+    return med, med_id, sheet["coupons"]
+
+
+def main() -> int:
+    print(f"Testing account deletion and the website against {BASE}\n")
+    s, d = req(
+        "POST",
+        "/auth/login",
+        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
+    )
+    admin = d["accessToken"]
+
+    print("  -- Web pages --")
+    for path, text in (
+        ("/legal/privacy", "Privacy policy"),
+        ("/legal/terms", "Terms of use"),
+        ("/account/delete", "Delete your Haldi account"),
+        ("/membership", "Coupon code"),
+    ):
+        r = web.get(path)
+        check(f"{path} opens", r.status_code == 200 and text in r.text, r.status_code)
+    r = web.get("/legal/privacy")
+    check(
+        "pages can't be framed and are marked as drafts",
+        "frame-ancestors 'none'" in r.headers.get("content-security-policy", "") and "Draft for review" in r.text,
+    )
+
+    print("  -- Deleting a customer account --")
+    number = phone()
+    v = login(number, "CUSTOMER", "Delete Me")
+    cust, cust_refresh, cust_id = v["accessToken"], v["refreshToken"], v["user"]["id"]
+    s, d = req("POST", "/me/profile/photos", cust, files={"file": ("p.png", PNG + os.urandom(500), "image/png")})
+    check("profile photo uploaded", s == 201, d)
+    key = None
+    with SessionLocal() as db:
+        prof = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == cust_id))
+        if prof and s == 201:
+            key = db.scalar(select(ProfilePhoto.storage_key).where(ProfilePhoto.profile_id == prof.id))
+    photo_file = Path(settings.UPLOAD_DIR) / key if key else None
+    check("photo file is on disk", photo_file is not None and photo_file.is_file(), key)
+
+    s, d = req("GET", "/me/deletion", cust)
+    check("a customer can delete at any time", s == 200 and d == {"canDelete": True, "reasons": []}, d)
+    s, d = req("DELETE", "/me", cust)
+    check("DELETE /me works (204)", s == 204, d)
+    s, d = req("POST", "/auth/refresh", json={"refreshToken": cust_refresh})
+    check("logged out everywhere: refresh refused", s == 401, d)
+    with SessionLocal() as db:
+        u = db.get(User, cust_id)
+        prof = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == cust_id))
+    check(
+        "user row kept but anonymised",
+        u.name == "Deleted user" and u.phone == f"D{cust_id}" and u.deleted_at is not None and u.status == "BLOCKED",
+        (u.name, u.phone),
+    )
+    check("matrimony profile erased", prof is None)
+    check("photo file deleted", photo_file is not None and not photo_file.exists())
+    s, d = req("DELETE", "/me", cust)
+    check("deleting twice is harmless", s == 204, d)
+    v = login(number, "CUSTOMER", "Back Again")
+    check("same number can sign up again as a new account", v.get("user", {}).get("id") not in (None, cust_id), v)
+
+    print("  -- Mediator: can't delete while owed money --")
+    med_a, med_a_id, cards_a = mediator_with_cards(admin, "Owed Mediator", 2)
+    fam = login(phone(), "CUSTOMER", "Family One")["accessToken"]
+    s, co = req("POST", "/me/membership/checkout", fam, json={"planCode": "GOLD", "couponCode": cards_a[0]["code"]})
+    req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", fam)
+    s, d = req("GET", "/me/deletion", med_a)
+    check("earnings waiting: can't delete yet, with the reason", s == 200 and not d["canDelete"] and d["reasons"], d)
+    s, d = req("DELETE", "/me", med_a)
+    check("DELETE /me refused (409) with the reason", s == 409 and "payout" in d["error"]["message"], d)
+
+    print("  -- Mediator: deleting voids cards still in hand --")
+    med_b, med_b_id, cards_b = mediator_with_cards(admin, "Leaving Mediator", 2)
+    sold, unsold = cards_b
+    sale = {"name": "Family Two", "phone": "9848011122", "price": 500, "via": "WHATSAPP"}
+    s, d = req("POST", f"/partner/coupons/{sold['id']}/sell", med_b, json=sale)
+    check("one card given to a family", s == 200, d)
+    s, d = req("DELETE", "/me", med_b)
+    check("mediator with nothing owed can delete", s == 204, d)
+    fam2 = login(phone(), "CUSTOMER", "Family Two")["accessToken"]
+    s, d = req("POST", "/me/membership/quote", fam2, json={"planCode": "GOLD", "couponCode": unsold["code"]})
+    check("a card still in the mediator's hand no longer works", s == 400, d)
+    s, d = req("POST", "/me/membership/quote", fam2, json={"planCode": "GOLD", "couponCode": sold["code"]})
+    check("a card already given to a family still works", s == 200 and d["discount"] == "1500.00", d)
+    with SessionLocal() as db:
+        unsold_row = db.get(PartnerCoupon, unsold["id"])
+    check("...the unused card is expired, not removed", unsold_row is not None and unsold_row.status == "AVAILABLE")
+
+    print("  -- Admin accounts --")
+    s, d = req("DELETE", "/me", admin)
+    check("an admin can't delete their account here (403)", s == 403, d)
+
+    print("  -- Website membership with a printed coupon --")
+    fam3 = login(phone(), "CUSTOMER", "Web Family")["accessToken"]
+    s, co = req("POST", "/me/membership/checkout", fam3, json={"planCode": "GOLD", "couponCode": cards_a[1]["code"]})
+    check("checkout with the card's code: ₹7,669", s == 201 and co["order"]["amount"] == "7669.00", co)
+    pid = co["order"]["paymentId"]
+    s, link = req("POST", f"/payments/{pid}/checkout-link", fam3, json={"returnUrl": BASE + "/membership?done=1"})
+    check("payment link that returns to the website", s == 200 and "/checkout?t=" in link.get("url", ""), link)
+    token = link["url"].split("t=")[1].split("&")[0]
+    s, d = req("POST", f"/payments/{pid}/checkout-complete", json={"token": token, "outcome": "paid"})
+    s, me = req("GET", "/me", fam3)
+    check(
+        "paid on the website: Gold works for the same account in the app",
+        d.get("status") == "PAID" and (me.get("membership") or {}).get("planCode") == "GOLD",
+        me,
+    )
+
+    print("  -- App-store reviewer login --")
+    review_phone = "6000000" + str(random.randint(100, 999))
+    old = settings.REVIEW_LOGINS
+    settings.REVIEW_LOGINS = f"{review_phone}:246810"
+    try:
+        with SessionLocal() as db:
+            sent = otp.send_code(db, review_phone)
+            check("reviewer number: no SMS and no test code shown", "dev_code" not in sent, sent)
+            v = otp.verify_code(db, review_phone, "246810")
+            check("reviewer logs in with the fixed code", v.get("is_new_user") is True, v)
+            db.execute(delete(OtpCode).where(OtpCode.phone == review_phone))
+            db.commit()
+    finally:
+        settings.REVIEW_LOGINS = old
+    check("bad review entries are ignored", settings.model_copy(update={"REVIEW_LOGINS": "x,1:2,"}).review_logins == {})
+
+    print(f"\n{passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    marker = cleanup.start()
+    try:
+        sys.exit(main())
+    except httpx.ConnectError:
+        print("Could not reach the server. Is it running? (python run.py)")
+        sys.exit(1)
+    finally:
+        cleanup.since(marker)

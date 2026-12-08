@@ -1,5 +1,5 @@
-"""Admin views for the membership / coupon-pack model: dashboard figures, plans and pack
-prices, memberships, every mediator coupon, mediator performance and CSV exports."""
+"""Admin views for the membership model: dashboard figures, plan prices, memberships, every
+mediator coupon (printed cards Admin issues), mediator performance and CSV exports."""
 
 import csv
 import io
@@ -17,13 +17,11 @@ from app.deps import CurrentUser, require_role
 from app.errors import not_found
 from app.logger import log
 from app.models import (
-    CouponPack,
     CustomerProfile,
     Interest,
     Lead,
     Membership,
     MembershipPlan,
-    PackOrder,
     PartnerCoupon,
     PartnerLedger,
     PartnerProfile,
@@ -78,10 +76,10 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
             _scalar(select(func.coalesce(func.sum(paid_m.c.total), 0)).where(paid_m.c.starts_at >= month_start)).label(
                 "membership_revenue_month"
             ),
-            _scalar(select(func.coalesce(func.sum(PackOrder.total), 0)).where(PackOrder.status == "PAID")).label(
-                "pack_revenue"
-            ),
-            _scalar(select(func.count()).select_from(PartnerCoupon)).label("codes_bought"),
+            _scalar(select(func.count()).select_from(PartnerCoupon)).label("codes_issued"),
+            _scalar(
+                select(func.count()).where(PartnerCoupon.status == "AVAILABLE", PartnerCoupon.expires_at > now)
+            ).label("codes_in_stock"),
             _scalar(select(func.count()).where(PartnerCoupon.status.in_(("SOLD", "REDEEMED")))).label("codes_sold"),
             _scalar(select(func.count()).where(PartnerCoupon.status == "REDEEMED")).label("codes_redeemed"),
             _scalar(
@@ -131,8 +129,8 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
             "couponDiscounts": _money(row.discounts),
         },
         "coupons": {
-            "packRevenue": _money(row.pack_revenue),
-            "bought": row.codes_bought,
+            "issued": row.codes_issued,
+            "inStock": row.codes_in_stock,
             "sold": row.codes_sold,
             "redeemed": row.codes_redeemed,
         },
@@ -173,13 +171,7 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
             func.coalesce(func.sum(Membership.discount), 0),
             where=(Membership.status.in_(("ACTIVE", "REPLACED")),),
         ),
-        grouped(
-            "packs",
-            PackOrder.paid_at,
-            func.coalesce(func.sum(PackOrder.total), 0),
-            func.coalesce(func.sum(PackOrder.coupon_count), 0),
-            where=(PackOrder.status == "PAID",),
-        ),
+        grouped("issued", PartnerCoupon.created_at, func.count()),
         grouped("redeemed", PartnerCoupon.redeemed_at, func.count(), where=(PartnerCoupon.status == "REDEEMED",)),
         grouped(
             "bonus",
@@ -198,19 +190,18 @@ def monthly(months: int = Query(6, ge=1, le=24), _: CurrentUser = Depends(admin_
     figures: dict[str, dict] = {}
     for kind, month, a, b, c in db.execute(parts).all():
         figures.setdefault(kind, {})[month] = (a or 0, b or 0, c or 0)
-    sold, packs, redeemed = figures.get("sold", {}), figures.get("packs", {}), figures.get("redeemed", {})
+    sold, issued, redeemed = figures.get("sold", {}), figures.get("issued", {}), figures.get("redeemed", {})
     bonus, paid, people = figures.get("bonus", {}), figures.get("paid", {}), figures.get("people", {})
     out = []
     for k in keys:
-        s, p = sold.get(k, (0, 0, 0)), packs.get(k, (0, 0))
+        s = sold.get(k, (0, 0, 0))
         out.append(
             {
                 "month": k,
                 "membershipsSold": int(s[0]),
                 "membershipRevenue": _money(s[1]),
                 "couponDiscounts": _money(s[2]),
-                "packRevenue": _money(p[0]),
-                "codesBought": int(p[1]),
+                "codesIssued": int(issued.get(k, (0,))[0]),
                 "codesRedeemed": int(redeemed.get(k, (0,))[0]),
                 "bonusesEarned": _money(bonus.get(k, (0,))[0]),
                 "payoutsPaid": _money(paid.get(k, (0,))[0]),
@@ -226,7 +217,7 @@ def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = 
     codes = (
         select(
             PartnerCoupon.mediator_id.label("mid"),
-            func.count().label("bought"),
+            func.count().label("issued"),
             func.sum(
                 case(((PartnerCoupon.status == "AVAILABLE") & (PartnerCoupon.expires_at > now), 1), else_=0)
             ).label("stock"),
@@ -240,7 +231,6 @@ def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = 
         select(
             PartnerLedger.mediator_id.label("mid"),
             func.sum(case((PartnerLedger.kind == "BONUS", PartnerLedger.amount), else_=0)).label("bonus"),
-            func.sum(case((PartnerLedger.kind == "PACK", -PartnerLedger.amount), else_=0)).label("spent"),
             func.sum(
                 case((PartnerLedger.kind.in_(("BONUS", "PAYOUT", "PAYOUT_FAILED")), PartnerLedger.amount), else_=0)
             ).label("withdrawable"),
@@ -263,11 +253,10 @@ def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = 
             PartnerProfile.kyc_status,
             PartnerProfile.business_name,
             PartnerProfile.city,
-            func.coalesce(codes.c.bought, 0),
+            func.coalesce(codes.c.issued, 0),
             func.coalesce(codes.c.stock, 0),
             func.coalesce(codes.c.sold, 0),
             func.coalesce(codes.c.redeemed, 0),
-            func.coalesce(ledger.c.spent, 0),
             func.coalesce(ledger.c.bonus, 0),
             func.coalesce(paid.c.paid, 0),
             func.coalesce(ledger.c.withdrawable, 0),
@@ -298,21 +287,20 @@ def _mediator_rows(db: Session, limit: int | None, offset: int, q: str | None = 
             "kycStatus": r[4] or "NOT_SUBMITTED",
             "businessName": r[5],
             "city": r[6],
-            "codesBought": int(r[7]),
+            "codesIssued": int(r[7]),
             "inStock": int(r[8]),
             "sold": int(r[9]),
             "redeemed": int(r[10]),
-            "spentOnPacks": _money(r[11]),
-            "bonusEarned": _money(r[12]),
-            "paidOut": _money(r[13]),
-            "withdrawable": _money(r[14]),
+            "bonusEarned": _money(r[11]),
+            "paidOut": _money(r[12]),
+            "withdrawable": _money(r[13]),
         }
         for r in db.execute(query).all()
     ]
     return rows, total
 
 
-@router.get("/business/mediators", summary="Each mediator: codes bought, sold, redeemed, bonus, payouts")
+@router.get("/business/mediators", summary="Each mediator: coupons issued, sold, redeemed, bonus, payouts")
 def mediators(
     q: str | None = Query(None, max_length=60),
     page: Page = Depends(pagination),
@@ -339,16 +327,7 @@ def one_mediator(id: int, _: CurrentUser = Depends(admin_only), db: Session = De
     }
 
 
-# ---------- plans and packs ----------
-
-
-class PackOut(CamelModel):
-    id: int
-    name: str
-    size: int
-    unit_price: Decimal
-    badge: str | None
-    active: bool
+# ---------- plans ----------
 
 
 class AdminPlanOut(CamelModel):
@@ -365,7 +344,6 @@ class AdminPlanOut(CamelModel):
     coupon_discount: Decimal
     redeem_bonus: Decimal
     active: bool
-    packs: list[PackOut]
 
 
 class AdminPlanList(CamelModel):
@@ -385,37 +363,12 @@ class PlanPatch(CamelModel):
     active: bool | None = None
 
 
-class PackIn(CamelModel):
-    plan_code: Literal["SILVER", "GOLD", "PLATINUM"]
-    name: str = Field(min_length=2, max_length=30)
-    size: int = Field(ge=1, le=1000)
-    unit_price: Decimal = Field(ge=0, le=1_000_000, decimal_places=2)
-    badge: str | None = Field(None, max_length=20)
-
-
-class PackPatch(CamelModel):
-    name: str | None = Field(None, min_length=2, max_length=30)
-    size: int | None = Field(None, ge=1, le=1000)
-    unit_price: Decimal | None = Field(None, ge=0, le=1_000_000, decimal_places=2)
-    badge: str | None = Field(None, max_length=20)
-    active: bool | None = None
-
-
 def _plans(db: Session) -> list[dict]:
     plans = db.scalars(select(MembershipPlan).order_by(MembershipPlan.rank)).all()
-    packs = db.scalars(select(CouponPack).order_by(CouponPack.size)).all()
-    return [
-        {
-            **plan_dict(p),
-            "redeem_bonus": p.redeem_bonus,
-            "active": p.active,
-            "packs": [k for k in packs if k.plan_id == p.id],
-        }
-        for p in plans
-    ]
+    return [{**plan_dict(p), "redeem_bonus": p.redeem_bonus, "active": p.active} for p in plans]
 
 
-@router.get("/plans", response_model=AdminPlanList, summary="Membership plans with their coupon packs")
+@router.get("/plans", response_model=AdminPlanList, summary="Membership plans")
 def list_plans(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
     return {"data": _plans(db)}
 
@@ -433,27 +386,6 @@ def update_plan(code: str, data: PlanPatch, admin: CurrentUser = Depends(admin_o
             other.popular = False
     db.commit()
     log.success("BUSINESS", f"Admin #{admin.id} changed plan {plan.code}: {', '.join(changes) or 'nothing'}")
-    return {"data": _plans(db)}
-
-
-@router.post("/packs", status_code=201, response_model=AdminPlanList, summary="Add a coupon pack")
-def add_pack(data: PackIn, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
-    plan = db.scalar(select(MembershipPlan).where(MembershipPlan.code == data.plan_code))
-    db.add(CouponPack(plan_id=plan.id, name=data.name, size=data.size, unit_price=data.unit_price, badge=data.badge))
-    db.commit()
-    log.success("BUSINESS", f"Admin #{admin.id} added a {data.size}-coupon {plan.name} pack")
-    return {"data": _plans(db)}
-
-
-@router.patch("/packs/{id}", response_model=AdminPlanList, summary="Change or switch off a coupon pack")
-def update_pack(id: int, data: PackPatch, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
-    pack = db.get(CouponPack, id)
-    if pack is None:
-        raise not_found("Pack not found")
-    for k, v in data.model_dump(exclude_unset=True).items():
-        setattr(pack, k, v)
-    db.commit()
-    log.success("BUSINESS", f"Admin #{admin.id} changed pack #{pack.id}")
     return {"data": _plans(db)}
 
 
@@ -517,7 +449,7 @@ def memberships(
 def partner_coupons(
     status: Literal["AVAILABLE", "SOLD", "REDEEMED", "EXPIRED"] | None = Query(None),
     mediator_id: int | None = Query(None, alias="mediatorId"),
-    q: str | None = Query(None, max_length=60, description="Code or family name / phone"),
+    q: str | None = Query(None, max_length=60, description="Code, card number or family name / phone"),
     page: Page = Depends(pagination),
     _: CurrentUser = Depends(admin_only),
     db: Session = Depends(get_db),
@@ -545,6 +477,7 @@ def partner_coupons(
                 PartnerCoupon.code.ilike(like),
                 PartnerCoupon.sold_to_name.ilike(like),
                 PartnerCoupon.sold_to_phone.ilike(like),
+                PartnerCoupon.card_no.ilike(like),
             )
         )
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
@@ -553,11 +486,12 @@ def partner_coupons(
         {
             "id": c.id,
             "code": c.code,
+            "cardNo": c.card_no,
+            "batchId": c.batch_id,
             "tier": tier,
             "mediatorId": c.mediator_id,
             "mediatorName": mediator,
             "status": "EXPIRED" if c.status in ("AVAILABLE", "SOLD") and c.expires_at <= now else c.status,
-            "unitCost": _money(c.unit_cost),
             "soldToName": c.sold_to_name,
             "soldToPhone": c.sold_to_phone,
             "soldPrice": _money(c.sold_price) if c.sold_price is not None else None,
@@ -635,10 +569,10 @@ def export(
         rows = db.execute(
             select(
                 PartnerCoupon.code,
+                PartnerCoupon.card_no,
                 MembershipPlan.name,
                 User.name,
                 PartnerCoupon.status,
-                PartnerCoupon.unit_cost,
                 PartnerCoupon.sold_to_name,
                 PartnerCoupon.sold_price,
                 PartnerCoupon.sold_at,
@@ -652,10 +586,10 @@ def export(
         body = _csv(
             [
                 "code",
+                "card",
                 "tier",
                 "mediator",
                 "status",
-                "cost",
                 "sold_to",
                 "sold_price",
                 "sold_at",

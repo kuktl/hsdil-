@@ -9,11 +9,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import CurrentUser, require_role
 from app.modules.common import CamelModel, Name, Phone
-from app.modules.membership.routes import OrderOut, PlanOut
 from app.modules.partners import service
 from app.utils import Page, pagination
-
-Method = Literal["UPI", "CARD", "NETBANKING"]
 
 
 def _ifsc(v: str) -> str:
@@ -118,66 +115,10 @@ class DashboardOut(CamelModel):
     recent: list[LedgerRow]
 
 
-class PackOut(CamelModel):
-    id: int
-    name: str
-    size: int
-    unit_price: Decimal
-    price: Decimal
-    badge: str | None
-    save_percent: int
-
-
-class TierOut(CamelModel):
-    plan: PlanOut
-    bonus: Decimal
-    packs: list[PackOut]
-
-
-class CatalogOut(CamelModel):
-    tiers: list[TierOut]
-    gst_percent: int
-    kyc_status: str
-    valid_till: datetime
-
-
-class BuyIn(CamelModel):
-    pack_id: int
-    quantity: int = Field(1, ge=1, le=service.MAX_PACKS_PER_ORDER)
-    method: Method | None = None
-
-
-class PackOrderOut(CamelModel):
-    id: int
-    status: str
-    tier: str
-    pack_name: str
-    quantity: int
-    coupon_count: int
-    subtotal: Decimal
-    gst: Decimal
-    total: Decimal
-    paid_at: datetime | None
-    valid_till: datetime | None
-    sample_codes: list[str]
-    payment_id: int | None
-    method: str | None
-    transaction_id: str | None
-    failure_reason: str | None
-
-
-class BuyOut(CamelModel):
-    order: PackOrderOut
-    payment: OrderOut
-
-
-class RetryIn(CamelModel):
-    method: Method | None = None
-
-
 class PartnerCouponOut(CamelModel):
     id: int
     code: str
+    card_no: str | None = Field(description="Number printed on the card, e.g. C12-007 (none for old pack coupons)")
     tier: str
     tier_code: str
     discount: Decimal
@@ -339,30 +280,10 @@ def dashboard(me: CurrentUser = Depends(mediator_only), db: Session = Depends(ge
     return service.dashboard(db, me.id)
 
 
-@router.get("/packs", response_model=CatalogOut, summary="Coupon packs for each tier")
-def packs(me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
-    return service.catalog(db, me.id)
-
-
-@router.post("/pack-orders", status_code=201, response_model=BuyOut, summary="Buy coupon packs (after ID check)")
-def buy(data: BuyIn, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
-    return service.buy_pack(db, me.id, data.pack_id, data.quantity, data.method)
-
-
-@router.get("/pack-orders/{id}", response_model=PackOrderOut, summary="One pack order")
-def pack_order(id: int, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
-    return service.get_pack_order(db, me.id, id)
-
-
-@router.post("/pack-orders/{id}/retry", response_model=OrderOut, summary="Pay again for a failed pack order")
-def retry(id: int, data: RetryIn, me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
-    return service.retry_pack(db, me.id, id, data.method)
-
-
-@router.get("/coupons", response_model=CouponList, summary="My coupon codes")
+@router.get("/coupons", response_model=CouponList, summary="My coupons (the printed cards Haldi gave me)")
 def coupons(
     status: Literal["AVAILABLE", "SOLD", "REDEEMED", "EXPIRED"] | None = Query(None),
-    q: str | None = Query(None, max_length=50, description="Code, family name or phone"),
+    q: str | None = Query(None, max_length=50, description="Code, card number, family name or phone"),
     page: Page = Depends(pagination),
     me: CurrentUser = Depends(mediator_only),
     db: Session = Depends(get_db),
@@ -420,7 +341,7 @@ def earnings(
     return service.earnings(db, me.id, year)
 
 
-@router.get("/transactions", response_model=LedgerList, summary="Sales, bonuses, pack purchases and payouts")
+@router.get("/transactions", response_model=LedgerList, summary="Sales, bonuses and payouts")
 def transactions(
     page: Page = Depends(pagination), me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)
 ):
@@ -492,3 +413,100 @@ def decide_payout(
     id: int, data: PayoutDecisionIn, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
 ):
     return service.decide_payout(db, admin.id, id, data.status, data.utr, data.reason)
+
+
+# ---------- printed coupon batches ----------
+
+
+class PrintBatchIn(CamelModel):
+    mediator_id: int
+    plan_code: Literal["SILVER", "GOLD", "PLATINUM"]
+    count: int = Field(ge=1, le=service.MAX_BATCH)
+    valid_days: int = Field(365, ge=7, le=730, description="How long the codes work, from today")
+    note: str | None = Field(None, max_length=200)
+
+
+class PrintBatchOut(CamelModel):
+    id: int
+    mediator_id: int
+    mediator_name: str
+    mediator_phone: str
+    partner_code: str
+    tier: str
+    tier_code: str
+    discount: Decimal
+    bonus: Decimal
+    count: int
+    expires_at: datetime
+    note: str | None
+    created_at: datetime
+    printed_at: datetime | None
+    print_count: int
+    handed_over_at: datetime | None
+    first_card: str
+    last_card: str
+    in_stock: int
+    sold: int
+    redeemed: int
+
+
+class PrintBatchList(CamelModel):
+    data: list[PrintBatchOut]
+    page: int
+    limit: int
+    total: int
+
+
+class PrintBatchCard(CamelModel):
+    id: int
+    card_no: str
+    code: str
+    status: Literal["AVAILABLE", "SOLD", "REDEEMED", "EXPIRED"]
+    sold_to_name: str | None
+
+
+class PrintBatchDetail(PrintBatchOut):
+    coupons: list[PrintBatchCard]
+
+
+batch_admin_router = APIRouter(prefix="/admin/coupon-batches", tags=["Admin: Coupons"])
+
+
+@batch_admin_router.get("", response_model=PrintBatchList, summary="Printed coupon batches, newest first")
+def list_batches(
+    mediator_id: int | None = Query(None, alias="mediatorId"),
+    page: Page = Depends(pagination),
+    _: CurrentUser = Depends(admin_only),
+    db: Session = Depends(get_db),
+):
+    return {**service.list_batches(db, mediator_id, page.limit, page.offset), "page": page.page, "limit": page.limit}
+
+
+@batch_admin_router.post(
+    "", status_code=201, response_model=PrintBatchOut, summary="Make coupons for a mediator (to print and hand over)"
+)
+def create_batch(data: PrintBatchIn, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    return service.create_batch(db, admin.id, data.mediator_id, data.plan_code, data.count, data.valid_days, data.note)
+
+
+@batch_admin_router.get("/{id}", response_model=PrintBatchDetail, summary="One batch with every card (the print sheet)")
+def get_batch(id: int, _: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    return service.get_batch(db, id)
+
+
+@batch_admin_router.post("/{id}/printed", response_model=PrintBatchDetail, summary="Note that the cards were printed")
+def mark_printed(id: int, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    return service.mark_printed(db, admin.id, id)
+
+
+@batch_admin_router.post(
+    "/{id}/handed-over", response_model=PrintBatchDetail, summary="Note that the mediator received the printed cards"
+)
+def mark_handed_over(id: int, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    return service.mark_handed_over(db, admin.id, id)
+
+
+@batch_admin_router.delete("/{id}", status_code=204, summary="Delete a batch made by mistake (no card used)")
+def delete_batch(id: int, admin: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
+    service.delete_batch(db, admin.id, id)
+    return Response(status_code=204)

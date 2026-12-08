@@ -29,6 +29,7 @@ _STEPS = [
     "DELETE FROM partner_ledger WHERE mediator_id = ANY(:u)",
     "DELETE FROM payouts WHERE mediator_id = ANY(:u)",
     "DELETE FROM partner_coupons WHERE mediator_id = ANY(:u)",
+    "DELETE FROM coupon_print_batches WHERE mediator_id = ANY(:u)",
     "UPDATE partner_coupons SET redeemed_by_id = NULL WHERE redeemed_by_id = ANY(:u)",
     "DELETE FROM pack_orders WHERE mediator_id = ANY(:u)",
     "DELETE FROM partner_profiles WHERE user_id = ANY(:u)",

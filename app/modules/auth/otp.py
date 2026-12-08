@@ -53,13 +53,17 @@ def send_code(db: Session, phone: str) -> dict:
         .where(OtpCode.phone == phone, OtpCode.closed_at.is_(None))
         .values(closed_at=now, closed_reason="REPLACED")
     )
-    code = f"{secrets.randbelow(1_000_000):06d}"
+    review_code = settings.review_logins.get(phone)
+    code = review_code or f"{secrets.randbelow(1_000_000):06d}"
     otp = OtpCode(
         phone=phone, code_hash=hash_otp(phone, code), attempts=0, expires_at=now + timedelta(minutes=CODE_MINUTES)
     )
     db.add(otp)
     db.commit()
 
+    if review_code:
+        log.info("OTP", f"App-review login {mask_phone(phone)}: fixed code, no SMS sent")
+        return {"sent": True, "expires_in_seconds": CODE_MINUTES * 60, "resend_after_seconds": RESEND_AFTER_SECONDS}
     try:
         send_login_code(phone, code, CODE_MINUTES)
     except SmsError:

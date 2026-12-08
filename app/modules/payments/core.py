@@ -1,4 +1,4 @@
-"""One Razorpay flow for everything people pay for: wallet top-ups, memberships, coupon packs.
+"""One Razorpay flow for everything people pay for: wallet top-ups and memberships.
 
 Each purpose registers what happens once its payment is confirmed (and, optionally, when it
 fails). Confirmation can come from the app (signature check) or Razorpay's webhook; either
@@ -66,7 +66,11 @@ def mark_paid(db: Session, payment_id: int, razorpay_payment_id: str, via: str) 
         log.info("PAYMENTS", f"Payment #{p.id} was already confirmed (again via {via}). Nothing to do.")
         return p
     p.status, p.paid_at, p.razorpay_payment_id, p.failure_reason = "PAID", utcnow(), razorpay_payment_id, None
-    _on_paid[p.purpose](db, p)
+    handler = _on_paid.get(p.purpose)
+    if handler is None:  # e.g. an old coupon-pack payment; packs are no longer sold
+        log.warn("PAYMENTS", f"Payment #{p.id} is for {p.purpose}, which nothing handles any more")
+    else:
+        handler(db, p)
     db.commit()
     log.success("PAYMENTS", f"Payment #{p.id} ({p.purpose}): ₹{p.amount} paid by user #{p.mediator_id} (via {via})")
     return p

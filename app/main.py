@@ -23,7 +23,7 @@ from app.modules.matching.routes import router as matching_router
 from app.modules.membership.routes import router as membership_router
 from app.modules.notifications.routes import router as notifications_router
 from app.modules.partners.routes import admin_router as admin_partners_router
-from app.modules.partners.routes import payout_admin_router
+from app.modules.partners.routes import batch_admin_router, payout_admin_router
 from app.modules.partners.routes import router as partner_router
 from app.modules.payments.checkout_page import router as checkout_page_router
 from app.modules.payments.routes import admin_router as admin_payments_router
@@ -38,6 +38,7 @@ from app.modules.users.routes import admin_router as admin_users_router
 from app.modules.users.routes import router as users_router
 from app.modules.wallet.routes import admin_router as admin_wallet_router
 from app.modules.wallet.routes import mediator_router as mediator_wallet_router
+from app.modules.web.routes import router as web_router
 
 DESCRIPTION = """
 Backend for the Haldi Matrimony mobile app (customers and mediators) and admin dashboard.
@@ -56,16 +57,16 @@ TAGS = [
     {"name": "Customer: Scratch cards", "description": "Claiming delivered scratch cards (old card model)"},
     {"name": "Mediator", "description": "Cards in hand, dispatch, delivery, customers"},
     {"name": "Mediator: Wallet", "description": "Wallet, withdrawals and online top-ups"},
-    {"name": "Mediator: Partner", "description": "ID check, coupon packs, selling, earnings, payouts"},
-    {"name": "Payments", "description": "Confirming any payment (membership, packs, top-ups)"},
+    {"name": "Mediator: Partner", "description": "ID check, printed coupons, selling, earnings, payouts"},
+    {"name": "Payments", "description": "Confirming any payment (membership, top-ups)"},
     {"name": "Notifications", "description": "In-app notifications and push devices"},
     {"name": "Website leads", "description": "Landing website forms"},
     {"name": "Admin: Mediators", "description": "Mediator accounts"},
     {"name": "Admin: Profiles", "description": "Profile review and direct upload"},
-    {"name": "Admin: Coupons", "description": "Batches, printing and assignment"},
+    {"name": "Admin: Coupons", "description": "Printed coupon batches for mediators (and old scratch cards)"},
     {"name": "Admin: Wallets", "description": "Company wallet, mediator wallets, payments"},
     {"name": "Admin: Website leads", "description": "Lead follow-up"},
-    {"name": "Admin: Business", "description": "Memberships, plans, coupon packs, mediator figures"},
+    {"name": "Admin: Business", "description": "Memberships, plans, coupons, mediator figures"},
     {"name": "Admin: Reports", "description": "Old scratch-card figures and CSV exports"},
     {"name": "Payments: Razorpay webhook", "description": "Called by Razorpay"},
 ]
@@ -100,7 +101,14 @@ app = FastAPI(
     redoc_url=None,
 )
 register_error_handlers(app)
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    # In development any local port works (Expo moves to 8082, 8083... when 8081 is busy).
+    allow_origin_regex=None if settings.is_production else r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.middleware("http")
@@ -194,6 +202,7 @@ for router in (
     admin_wallet_router,
     admin_payments_router,
     admin_partners_router,
+    batch_admin_router,
     business_router,
     payout_admin_router,
     admin_leads_router,
@@ -202,3 +211,4 @@ for router in (
 ):
     v1.include_router(router)
 app.include_router(v1)
+app.include_router(web_router)  # privacy, terms, account deletion and membership pages

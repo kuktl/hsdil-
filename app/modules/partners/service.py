@@ -3,34 +3,32 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, extract, func, select, text
+from sqlalchemy import case, delete, extract, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.errors import bad_request, conflict, forbidden, not_found
+from app.errors import bad_request, conflict, not_found
 from app.integrations import storage
 from app.logger import log, mask_phone
 from app.models import (
     CouponPack,
+    CouponPrintBatch,
     MembershipPlan,
     PackOrder,
     PartnerCoupon,
     PartnerLedger,
     PartnerProfile,
-    Payment,
     Payout,
     User,
     utcnow,
 )
-from app.modules.membership.service import GST_RATE, money_text, plan_dict, rupees, short_name
+from app.modules.membership.service import money_text, short_name
 from app.modules.notifications.service import notify, notify_admins
-from app.modules.payments import core
 
 IST = ZoneInfo("Asia/Kolkata")
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_VALID_DAYS = 365
 MIN_PAYOUT = Decimal("500.00")
-MAX_PACKS_PER_ORDER = 10
 WITHDRAWABLE_KINDS = ("BONUS", "PAYOUT", "PAYOUT_FAILED")
 EARNING_KINDS = ("SALE", "SALE_UNDONE", "BONUS")
 
@@ -184,185 +182,193 @@ def set_bank(db: Session, user_id: int, holder: str, bank_name: str, ifsc: str, 
     return partner_dict(db, user, pp)
 
 
-# ---------- coupon packs ----------
+# ---------- printed coupon batches (Admin) ----------
+
+MAX_BATCH = 500
 
 
-def catalog(db: Session, user_id: int) -> dict:
-    user = db.get(User, user_id)
-    pp = get_partner(db, user)
-    db.commit()
-    plans = db.scalars(select(MembershipPlan).where(MembershipPlan.active).order_by(MembershipPlan.rank)).all()
-    packs = db.scalars(select(CouponPack).where(CouponPack.active).order_by(CouponPack.size)).all()
-    tiers = []
-    for plan in plans:
-        own = [p for p in packs if p.plan_id == plan.id]
-        base = own[0].unit_price if own else None
-        tiers.append(
-            {
-                "plan": plan_dict(plan),
-                "bonus": plan.redeem_bonus,
-                "packs": [
-                    {
-                        "id": p.id,
-                        "name": p.name,
-                        "size": p.size,
-                        "unit_price": p.unit_price,
-                        "price": p.unit_price * p.size,
-                        "badge": p.badge,
-                        "save_percent": int(round((1 - p.unit_price / base) * 100))
-                        if base and p.unit_price < base
-                        else 0,
-                    }
-                    for p in own
-                ],
-            }
+def _new_codes(db: Session, prefix: str, count: int) -> list[str]:
+    """count fresh codes like HALDI-SR-7KQ2, checked against the database in one query per round."""
+    codes: set[str] = set()
+    while len(codes) < count:
+        wanted = count - len(codes)
+        fresh = {
+            f"HALDI-{prefix}-" + "".join(secrets.choice(CODE_ALPHABET) for _ in range(4)) for _ in range(wanted * 2)
+        } - codes
+        taken = set(db.scalars(select(PartnerCoupon.code).where(PartnerCoupon.code.in_(list(fresh)))))
+        codes |= set(list(fresh - taken)[:wanted])
+    return sorted(codes)
+
+
+def card_no(batch_id: int, n: int) -> str:
+    return f"C{batch_id}-{n:03d}"
+
+
+def _batch_counts(db: Session, batch_ids: list[int]) -> dict[int, dict]:
+    now = utcnow()
+    rows = db.execute(
+        select(
+            PartnerCoupon.batch_id,
+            func.count().filter(PartnerCoupon.status == "AVAILABLE", PartnerCoupon.expires_at > now),
+            func.count().filter(PartnerCoupon.status == "SOLD"),
+            func.count().filter(PartnerCoupon.status == "REDEEMED"),
         )
+        .where(PartnerCoupon.batch_id.in_(batch_ids))
+        .group_by(PartnerCoupon.batch_id)
+    ).all()
+    found = {r[0]: {"in_stock": r[1], "sold": r[2], "redeemed": r[3]} for r in rows}
+    return {b: found.get(b, {"in_stock": 0, "sold": 0, "redeemed": 0}) for b in batch_ids}
+
+
+def batch_dict(b: CouponPrintBatch, plan: MembershipPlan, mediator: User, counts: dict) -> dict:
     return {
-        "tiers": tiers,
-        "gst_percent": 18,
-        "kyc_status": pp.kyc_status,
-        "valid_till": (utcnow() + timedelta(days=CODE_VALID_DAYS)),
+        "id": b.id,
+        "mediator_id": mediator.id,
+        "mediator_name": mediator.name,
+        "mediator_phone": mediator.phone,
+        "partner_code": partner_code(mediator.id),
+        "tier": plan.name,
+        "tier_code": plan.code,
+        "discount": plan.coupon_discount,
+        "bonus": plan.redeem_bonus,
+        "count": b.count,
+        "expires_at": b.expires_at,
+        "note": b.note,
+        "created_at": b.created_at,
+        "printed_at": b.printed_at,
+        "print_count": b.print_count,
+        "handed_over_at": b.handed_over_at,
+        "first_card": card_no(b.id, 1),
+        "last_card": card_no(b.id, b.count),
+        **counts,
     }
 
 
-def buy_pack(db: Session, user_id: int, pack_id: int, quantity: int, method: str | None) -> dict:
-    user = db.get(User, user_id)
-    pp = get_partner(db, user)
-    if pp.kyc_status != "VERIFIED":
-        raise forbidden("You can buy coupons once your ID is verified")
-    pack = db.scalar(select(CouponPack).where(CouponPack.id == pack_id, CouponPack.active))
-    if pack is None:
-        raise not_found("This pack isn't available")
-    if not 1 <= quantity <= MAX_PACKS_PER_ORDER:
-        raise bad_request(f"Buy between 1 and {MAX_PACKS_PER_ORDER} packs at a time")
-    subtotal = pack.unit_price * pack.size * quantity
-    gst = rupees(subtotal * GST_RATE)
-    o = PackOrder(
-        mediator_id=user.id,
-        pack_id=pack.id,
-        quantity=quantity,
-        coupon_count=pack.size * quantity,
-        subtotal=subtotal,
-        gst=gst,
-        total=subtotal + gst,
-        status="CREATED",
+def create_batch(
+    db: Session, admin_id: int, mediator_id: int, plan_code: str, count: int, valid_days: int, note: str | None
+) -> dict:
+    mediator = db.get(User, mediator_id)
+    if mediator is None or mediator.role != "MEDIATOR":
+        raise not_found("Mediator not found")
+    if mediator.status != "ACTIVE":
+        raise conflict("This mediator is blocked. Unblock them before giving them coupons.")
+    plan = db.scalar(select(MembershipPlan).where(MembershipPlan.code == plan_code))
+    if plan is None or not plan.active:
+        raise bad_request("This plan is switched off. Switch it on in Plans & prices first.")
+    if not 1 <= count <= MAX_BATCH:
+        raise bad_request(f"Generate between 1 and {MAX_BATCH} coupons at a time")
+    get_partner(db, mediator)
+    expires = utcnow() + timedelta(days=valid_days)
+    b = CouponPrintBatch(
+        mediator_id=mediator.id,
+        plan_id=plan.id,
+        count=count,
+        expires_at=expires,
+        note=note,
+        created_by_id=admin_id,
     )
-    db.add(o)
+    db.add(b)
     db.flush()
-    order = core.start(db, user.id, "COUPON_PACK", o.total, o.id, method)
-    db.commit()
-    return {"order": pack_order_dict(db, o), "payment": order}
-
-
-def _new_code(db: Session, prefix: str, taken: set[str]) -> str:
-    while True:
-        code = f"HALDI-{prefix}-" + "".join(secrets.choice(CODE_ALPHABET) for _ in range(4))
-        if code not in taken and db.scalar(select(PartnerCoupon.id).where(PartnerCoupon.code == code)) is None:
-            taken.add(code)
-            return code
-
-
-def _pack_paid(db: Session, payment: Payment) -> None:
-    o = db.scalar(select(PackOrder).where(PackOrder.id == payment.order_ref).with_for_update())
-    if o.status == "PAID":
-        return
-    pack = db.get(CouponPack, o.pack_id)
-    plan = db.get(MembershipPlan, pack.plan_id)
-    user = db.get(User, o.mediator_id)
-    o.status, o.paid_at = "PAID", utcnow()
-    expires = utcnow() + timedelta(days=CODE_VALID_DAYS)
-    prefix, taken = initials(user.name), set()
-    for _ in range(o.coupon_count):
-        db.add(
-            PartnerCoupon(
-                code=_new_code(db, prefix, taken),
-                mediator_id=user.id,
-                plan_id=plan.id,
-                order_id=o.id,
-                unit_cost=pack.unit_price,
-                status="AVAILABLE",
-                expires_at=expires,
-            )
+    codes = _new_codes(db, initials(mediator.name), count)
+    db.add_all(
+        PartnerCoupon(
+            code=code,
+            card_no=card_no(b.id, n),
+            mediator_id=mediator.id,
+            plan_id=plan.id,
+            batch_id=b.id,
+            unit_cost=Decimal("0.00"),
+            status="AVAILABLE",
+            expires_at=expires,
         )
-    db.add(
-        PartnerLedger(
-            mediator_id=user.id,
-            kind="PACK",
-            amount=-o.total,
-            reference=f"pack:{o.id}",
-            title=f"Bought {pack.name} pack ({o.coupon_count})",
-            detail="incl. GST",
-        )
+        for n, code in enumerate(codes, start=1)
     )
     notify(
         db,
-        user.id,
-        "PACK_PURCHASED",
-        f"{o.coupon_count} {plan.name} coupons added",
-        f"{money_text(o.total)} paid (incl. GST). Codes are valid till {expires:%d %b %Y}.",
+        mediator.id,
+        "COUPONS_ISSUED",
+        f"{count} {plan.name} coupons issued to you",
+        f"Haldi will hand you the printed cards ({card_no(b.id, 1)} to {card_no(b.id, count)}). "
+        f"Each gives a family {money_text(plan.coupon_discount)} off; you earn {money_text(plan.redeem_bonus)} "
+        "when one is used.",
     )
-    log.success("PARTNERS", f"Mediator #{user.id} bought {o.coupon_count} {plan.name} coupons (order #{o.id})")
-
-
-def _pack_failed(db: Session, payment: Payment) -> None:
-    o = db.get(PackOrder, payment.order_ref)
-    if o is not None and o.status == "CREATED":
-        o.status = "FAILED"
-
-
-core.register("COUPON_PACK", _pack_paid, _pack_failed)
-
-
-def pack_order_dict(db: Session, o: PackOrder) -> dict:
-    pack = db.get(CouponPack, o.pack_id)
-    plan = db.get(MembershipPlan, pack.plan_id)
-    payment = db.scalar(
-        select(Payment)
-        .where(Payment.purpose == "COUPON_PACK", Payment.order_ref == o.id)
-        .order_by(Payment.id.desc())
-        .limit(1)
-    )
-    first_codes = db.scalars(
-        select(PartnerCoupon.code).where(PartnerCoupon.order_id == o.id).order_by(PartnerCoupon.id).limit(3)
-    ).all()
-    expires = db.scalar(select(func.min(PartnerCoupon.expires_at)).where(PartnerCoupon.order_id == o.id))
-    return {
-        "id": o.id,
-        "status": o.status,
-        "tier": plan.name,
-        "pack_name": pack.name,
-        "quantity": o.quantity,
-        "coupon_count": o.coupon_count,
-        "subtotal": o.subtotal,
-        "gst": o.gst,
-        "total": o.total,
-        "paid_at": o.paid_at,
-        "valid_till": expires,
-        "sample_codes": list(first_codes),
-        "payment_id": payment.id if payment else None,
-        "method": payment.method if payment else None,
-        "transaction_id": payment.razorpay_payment_id if payment else None,
-        "failure_reason": payment.failure_reason if payment else None,
-    }
-
-
-def get_pack_order(db: Session, user_id: int, order_id: int) -> dict:
-    o = db.scalar(select(PackOrder).where(PackOrder.id == order_id, PackOrder.mediator_id == user_id))
-    if o is None:
-        raise not_found("Order not found")
-    return pack_order_dict(db, o)
-
-
-def retry_pack(db: Session, user_id: int, order_id: int, method: str | None) -> dict:
-    o = db.scalar(select(PackOrder).where(PackOrder.id == order_id, PackOrder.mediator_id == user_id))
-    if o is None:
-        raise not_found("Order not found")
-    if o.status == "PAID":
-        raise conflict("This order is already paid")
-    o.status = "CREATED"
-    order = core.start(db, user_id, "COUPON_PACK", o.total, o.id, method)
     db.commit()
-    return order
+    log.success("PARTNERS", f"Admin #{admin_id} made {count} {plan.name} coupons for #{mediator.id} (batch #{b.id})")
+    return batch_dict(b, plan, mediator, {"in_stock": count, "sold": 0, "redeemed": 0})
+
+
+def list_batches(db: Session, mediator_id: int | None, limit: int, offset: int) -> dict:
+    query = (
+        select(CouponPrintBatch, MembershipPlan, User)
+        .join(MembershipPlan, MembershipPlan.id == CouponPrintBatch.plan_id)
+        .join(User, User.id == CouponPrintBatch.mediator_id)
+    )
+    if mediator_id:
+        query = query.where(CouponPrintBatch.mediator_id == mediator_id)
+    rows = db.execute(query.order_by(CouponPrintBatch.id.desc()).limit(limit).offset(offset)).all()
+    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    counts = _batch_counts(db, [b.id for b, _, _ in rows]) if rows else {}
+    return {"data": [batch_dict(b, plan, m, counts[b.id]) for b, plan, m in rows], "total": total}
+
+
+def _batch(db: Session, batch_id: int, lock: bool = False) -> CouponPrintBatch:
+    query = select(CouponPrintBatch).where(CouponPrintBatch.id == batch_id)
+    b = db.scalar(query.with_for_update() if lock else query)
+    if b is None:
+        raise not_found("Batch not found")
+    return b
+
+
+def get_batch(db: Session, batch_id: int) -> dict:
+    """The batch and every card in it, in card order (what the print sheet shows)."""
+    b = _batch(db, batch_id)
+    plan, mediator = db.get(MembershipPlan, b.plan_id), db.get(User, b.mediator_id)
+    now = utcnow()
+    coupons = db.scalars(select(PartnerCoupon).where(PartnerCoupon.batch_id == b.id).order_by(PartnerCoupon.id)).all()
+    out = batch_dict(b, plan, mediator, _batch_counts(db, [b.id])[b.id])
+    out["coupons"] = [
+        {"id": c.id, "card_no": c.card_no, "code": c.code, "status": _state(c, now), "sold_to_name": c.sold_to_name}
+        for c in coupons
+    ]
+    return out
+
+
+def mark_printed(db: Session, admin_id: int, batch_id: int) -> dict:
+    b = _batch(db, batch_id, lock=True)
+    b.printed_at = b.printed_at or utcnow()
+    b.print_count += 1
+    db.commit()
+    log.info("PARTNERS", f"Admin #{admin_id} printed batch #{b.id} (time {b.print_count})")
+    return get_batch(db, b.id)
+
+
+def mark_handed_over(db: Session, admin_id: int, batch_id: int) -> dict:
+    b = _batch(db, batch_id, lock=True)
+    if b.handed_over_at is not None:
+        raise conflict("This batch was already handed over")
+    b.handed_over_at = utcnow()
+    plan = db.get(MembershipPlan, b.plan_id)
+    notify(
+        db,
+        b.mediator_id,
+        "COUPONS_HANDED_OVER",
+        f"{b.count} {plan.name} coupon cards handed over",
+        f"Cards {card_no(b.id, 1)} to {card_no(b.id, b.count)}. Give one to a family and mark it sold in My coupons.",
+    )
+    db.commit()
+    log.success("PARTNERS", f"Admin #{admin_id} handed batch #{b.id} to mediator #{b.mediator_id}")
+    return get_batch(db, b.id)
+
+
+def delete_batch(db: Session, admin_id: int, batch_id: int) -> None:
+    b = _batch(db, batch_id, lock=True)
+    used = db.scalar(select(func.count()).where(PartnerCoupon.batch_id == b.id, PartnerCoupon.status != "AVAILABLE"))
+    if used:
+        raise conflict(f"{used} coupon(s) in this batch were already sold or used, so it can't be deleted")
+    db.execute(delete(PartnerCoupon).where(PartnerCoupon.batch_id == b.id))
+    db.delete(b)
+    db.commit()
+    log.warn("PARTNERS", f"Admin #{admin_id} deleted batch #{batch_id} ({b.count} unused coupons)")
 
 
 # ---------- coupons ----------
@@ -381,6 +387,7 @@ def coupon_dict(c: PartnerCoupon, plan: MembershipPlan, now: datetime, redeemed_
     return {
         "id": c.id,
         "code": c.code,
+        "card_no": c.card_no,
         "tier": plan.name,
         "tier_code": plan.code,
         "discount": plan.coupon_discount,
@@ -419,6 +426,7 @@ def list_coupons(db: Session, user_id: int, status: str | None, q: str | None, l
         like = f"%{q.strip()}%"
         query = query.where(
             PartnerCoupon.code.ilike(like)
+            | PartnerCoupon.card_no.ilike(like)
             | PartnerCoupon.sold_to_name.ilike(like)
             | PartnerCoupon.sold_to_phone.ilike(like)
         )
@@ -460,9 +468,13 @@ def _own_coupon(db: Session, user_id: int, coupon_id: int, lock: bool = False) -
 def coupon_detail(db: Session, user_id: int, coupon_id: int) -> dict:
     c = _own_coupon(db, user_id, coupon_id)
     plan = db.get(MembershipPlan, c.plan_id)
-    pack = db.scalar(
-        select(CouponPack.name).join(PackOrder, PackOrder.pack_id == CouponPack.id).where(PackOrder.id == c.order_id)
-    )
+    pack = None
+    if c.order_id is not None:  # bought as a pack before printed coupons
+        pack = db.scalar(
+            select(CouponPack.name)
+            .join(PackOrder, PackOrder.pack_id == CouponPack.id)
+            .where(PackOrder.id == c.order_id)
+        )
     redeemed_by = db.get(User, c.redeemed_by_id) if c.redeemed_by_id else None
     out = coupon_dict(c, plan, utcnow(), redeemed_by.name if redeemed_by else None)
     out["pack_name"] = pack
@@ -552,7 +564,9 @@ def families(db: Session, user_id: int, status: str | None, q: str | None, limit
         query = query.where(PartnerCoupon.status == "SOLD")
     if q:
         like = f"%{q.strip()}%"
-        query = query.where(PartnerCoupon.sold_to_name.ilike(like) | PartnerCoupon.code.ilike(like))
+        query = query.where(
+            PartnerCoupon.sold_to_name.ilike(like) | PartnerCoupon.code.ilike(like) | PartnerCoupon.card_no.ilike(like)
+        )
     rows = db.execute(
         query.order_by(func.coalesce(PartnerCoupon.redeemed_at, PartnerCoupon.sold_at).desc())
         .limit(limit)
@@ -788,7 +802,7 @@ def decide_kyc(db: Session, admin_id: int, user_id: int, decision: str, note: st
     pp = get_partner(db, user, lock=True)
     pp.kyc_status, pp.kyc_note, pp.kyc_decided_at = decision, note, utcnow()
     if decision == "VERIFIED":
-        notify(db, user.id, "KYC_VERIFIED", "You're verified", "You can now buy coupon packs and start selling.")
+        notify(db, user.id, "KYC_VERIFIED", "You're verified", "Haldi will hand you printed coupon cards for families.")
     else:
         notify(db, user.id, "KYC_REJECTED", "Verification needs another look", note or "Please upload a clearer ID.")
     db.commit()

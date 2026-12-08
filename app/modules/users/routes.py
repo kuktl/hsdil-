@@ -11,9 +11,11 @@ from app.logger import log, mask_phone
 from app.models import User, Wallet
 from app.modules.auth.schemas import PublicUser
 from app.modules.auth.service import revoke_all_for_user
+from app.modules.common import CamelModel
 from app.modules.membership.service import active_membership
 from app.modules.partners.service import get_partner, partner_code
 from app.modules.profiles.service import summary as profile_summary
+from app.modules.users.deletion import blockers, delete_account
 from app.modules.users.schemas import (
     CreateMediatorIn,
     MediatorList,
@@ -57,6 +59,28 @@ def me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_d
             else None
         )
     return result
+
+
+class DeletionCheck(CamelModel):
+    can_delete: bool
+    reasons: list[str]
+
+
+@router.get("/me/deletion", response_model=DeletionCheck, summary="Can I delete my account now? (reasons if not)")
+def deletion_check(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
+    reasons = blockers(db, get_user(db, current.id))
+    return {"can_delete": not reasons, "reasons": reasons}
+
+
+@router.delete(
+    "/me",
+    status_code=204,
+    summary="Delete my account (409 if Haldi still owes the mediator money)",
+    description="Erases the profile, photos, ID proof and bank details and logs out everywhere. "
+    "Payments and earnings stay, anonymised, for tax records.",
+)
+def delete_me(current: CurrentUser = Depends(require_auth), db: Session = Depends(get_db)):
+    delete_account(db, current.id, "in the app")
 
 
 admin_router = APIRouter(prefix="/admin", tags=["Admin: Mediators"])
