@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.deps import CurrentUser, require_auth, require_role
+from app.deps import CurrentUser, forget_admin, require_auth, require_role
 from app.errors import bad_request, conflict, not_found
 from app.logger import log, mask_phone
 from app.models import User, Wallet
@@ -18,6 +18,8 @@ from app.modules.partners.service import get_partner, partner_code
 from app.modules.profiles.service import summary as profile_summary
 from app.modules.users.deletion import blockers, delete_account
 from app.modules.users.schemas import (
+    AdminList,
+    CreateAdminIn,
     CreateMediatorIn,
     MediatorList,
     MediatorRow,
@@ -175,3 +177,60 @@ def admin_delete_user(id: int, admin: CurrentUser = Depends(require_role("ADMIN"
         # The messages are written for the account holder; say who they're about.
         raise conflict(f"{target.name}: {reasons[0]}")
     delete_account(db, id, f"by Admin #{admin.id}")
+
+
+admins_router = APIRouter(prefix="/admin/admins", tags=["Admin: Admins"])
+
+
+@admins_router.get("", response_model=AdminList, summary="Everyone who can log in to the dashboard")
+def list_admins(_: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)):
+    rows = db.scalars(select(User).where(User.role == "ADMIN", User.deleted_at.is_(None)).order_by(User.id))
+    return {"data": [PublicUser.model_validate(u) for u in rows]}
+
+
+@admins_router.post(
+    "",
+    status_code=201,
+    response_model=UserOut,
+    summary="Add an admin (they log in with this phone and password, then change the password)",
+    responses={409: {"description": "That phone number already has an account"}},
+)
+def create_admin(
+    data: CreateAdminIn, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
+    user = create_user(
+        db,
+        role="ADMIN",
+        name=data.name,
+        phone=data.phone,
+        email=data.email,
+        password=data.password,
+        created_by_id=admin.id,
+    )
+    log.success("USERS", f"Admin #{admin.id} added admin {user.name} (user #{user.id}, phone {mask_phone(user.phone)})")
+    return UserOut(user=PublicUser.model_validate(user))
+
+
+@admins_router.patch(
+    "/{id}/status",
+    response_model=UserOut,
+    summary="Remove or restore another admin's access (removing logs them out everywhere)",
+    responses={400: {"description": "You can't remove your own access"}},
+)
+def set_admin_status(
+    id: int, data: StatusIn, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
+    if id == admin.id:
+        raise bad_request("You can't remove your own access")
+    target = db.get(User, id)
+    if target is None or target.role != "ADMIN" or target.deleted_at is not None:
+        raise not_found("Admin not found")
+    target.status = data.status
+    db.commit()
+    forget_admin(id)
+    if data.status == "BLOCKED":
+        revoke_all_for_user(db, id, "BLOCKED")
+    action = "removed the access of" if data.status == "BLOCKED" else "restored the access of"
+    log.info("USERS", f"Admin #{admin.id} {action} admin {target.name} (user #{id})")
+    db.refresh(target)
+    return UserOut(user=PublicUser.model_validate(target))

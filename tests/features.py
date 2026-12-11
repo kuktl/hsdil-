@@ -68,11 +68,8 @@ def otp_login(number: str, role: str | None = None, name: str = "Test") -> str:
 
 def main() -> int:
     print(f"Testing features against {BASE}\n")
-    s, d = req(
-        "POST",
-        "/auth/login",
-        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
-    )
+    admin_phone, admin_password = cleanup.test_admin()
+    s, d = req("POST", "/auth/login", json={"phone": admin_phone, "password": admin_password})
     admin = d["accessToken"]
 
     # The landing website

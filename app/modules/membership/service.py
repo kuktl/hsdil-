@@ -85,16 +85,16 @@ def active_membership(db: Session, user_id: int) -> tuple[Membership, Membership
 
 
 def usage(db: Session, m: Membership) -> dict:
+    """Interests sent and contacts unlocked on this membership (one query)."""
     interests = (
-        db.scalar(
-            select(func.count())
-            .select_from(Interest)
-            .where(Interest.from_user_id == m.user_id, Interest.created_at >= m.starts_at)
-        )
-        or 0
+        select(func.count())
+        .select_from(Interest)
+        .where(Interest.from_user_id == m.user_id, Interest.created_at >= m.starts_at)
+        .scalar_subquery()
     )
-    contacts = db.scalar(select(func.count()).select_from(ContactView).where(ContactView.membership_id == m.id)) or 0
-    return {"interests_used": interests, "contacts_used": contacts}
+    contacts = select(func.count()).select_from(ContactView).where(ContactView.membership_id == m.id).scalar_subquery()
+    used_interests, used_contacts = db.execute(select(interests, contacts)).one()
+    return {"interests_used": used_interests or 0, "contacts_used": used_contacts or 0}
 
 
 def find_coupon(db: Session, code: str, lock: bool = False) -> PartnerCoupon | None:

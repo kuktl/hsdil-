@@ -1,36 +1,59 @@
 # Haldi Matrimony API
 
-Backend for the Haldi Matrimony mobile app (customers and mediators) and the admin web dashboard.
+Backend for the Haldi Matrimony mobile app (families and mediators) and the admin dashboard.
 
-**Stack:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL (Supabase).
+**Stack:** Python 3.12+, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL (Supabase).
+
+Related repos: mobile app [kuktl/haldi-mobile](https://github.com/kuktl/haldi-mobile), admin dashboard [kuktl/haldi-admin](https://github.com/kuktl/haldi-admin).
+
+## Who logs in where
+
+| Who | App | Login |
+|---|---|---|
+| Family (customer) | Mobile app | Phone + OTP |
+| Mediator | Same mobile app | Phone + OTP (added by an admin, or signs up and passes the ID check) |
+| Admin | Admin dashboard | Phone + password |
 
 ## Features
 
-- **Auth:** OTP login and sign-up for customers and mediators, password login for admins, rotating refresh tokens with reuse detection.
-- **Scratch cards:** batches, card generation, printer export, assignment by card range, dispatch, delivery confirmation and customer claims. Codes are never exposed to mediators.
-- **Wallets:** mediator deposits, company wallet, claim transfers (mediators may go negative), withdrawals, Razorpay top-ups and low-deposit reminders. Every movement is ledgered and idempotent.
-- **Profiles:** matrimony profile drafting, photos, terms acceptance, admin review, direct upload, and automatic linking on sign-up.
-- **Admin:** mediator management, website leads, dashboard reports and CSV exports.
-- **Notifications:** in-app notifications with push delivery.
+- **Auth:** OTP sign-up and login, password login for admins, rotating refresh tokens with reuse detection, rate limits.
+- **Profiles:** six-step matrimony profile, photos, horoscope, admin review (approve, reject with a note, hide).
+- **Browsing (members only):** home categories, matches, search with filters, horoscope matching, interests, shortlist, block and report, who viewed me. Customers only see the other side: grooms see brides, brides see grooms.
+- **Memberships:** plans, checkout (Razorpay or a test provider), printed coupon codes, invoices.
+- **Mediators:** ID check, coupon cards, sales, earnings and payouts.
+- **Admin:** profiles, mediators, memberships, coupons, plans and prices, website leads, reports and CSV exports, account deletion, adding and removing admins.
+- **Notifications:** in-app notifications, per-type settings, category alerts. Push is a console stand-in until Firebase is set up.
+- **Accounts:** users can delete their own account; payments stay, anonymised, for tax records.
 
 ## Getting started
 
-Requirements: Python 3.12+, and either a Supabase database or Docker Desktop for a local PostgreSQL.
+Requirements: Python 3.12+, and a Supabase database (or Docker Desktop for a local PostgreSQL).
 
 ```bash
 python local.py
 ```
 
-`local.py` creates `.venv` and `.env` if needed, starts a local PostgreSQL container when `DATABASE_URL` points at localhost, applies migrations, creates the admin account from `SEED_ADMIN_*` and starts the server with auto-restart.
+`local.py` creates `.venv` and `.env` if needed, starts a local PostgreSQL container when `DATABASE_URL` points at localhost, applies migrations, creates the first admin from `SEED_ADMIN_*` and starts the server with auto-restart.
 
-API docs: http://localhost:4001/docs
+API docs (Swagger): http://localhost:4001/docs
+
+### Running it again later
+
+The packages are installed in `.venv`, so use its Python. Plain `python run.py` fails with `No module named 'sqlalchemy'`.
+
+```powershell
+.\.venv\Scripts\Activate.ps1     # once per terminal; macOS/Linux: source .venv/bin/activate
+python run.py
+```
+
+If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
 ### Manual setup
 
 ```bash
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements-dev.txt   # bin/python on macOS/Linux
-cp .env.example .env                                         # then edit DATABASE_URL and secrets
+cp .env.example .env                                         # then set DATABASE_URL and the secrets
 .venv/Scripts/python -m alembic upgrade head
 .venv/Scripts/python -m scripts.seed_admin
 .venv/Scripts/python run.py
@@ -38,7 +61,22 @@ cp .env.example .env                                         # then edit DATABAS
 
 ## Configuration
 
-All settings are environment variables; see [.env.example](.env.example). With `ENVIRONMENT=production` the server refuses to start while a development provider (`OTP_PROVIDER=console`, `PUSH_PROVIDER=console`, `PAYMENT_PROVIDER=fake`) is configured.
+All settings are environment variables; see [.env.example](.env.example) for every one with a description. `.env` holds secrets and is never committed.
+
+With `ENVIRONMENT=production` the server refuses to start while a development stand-in (`OTP_PROVIDER=console`, `PUSH_PROVIDER=console`, `PAYMENT_PROVIDER=fake`) is configured.
+
+## Admin accounts
+
+1. `python -m scripts.seed_admin` creates the **first** admin from `SEED_ADMIN_NAME`, `SEED_ADMIN_PHONE` and `SEED_ADMIN_PASSWORD`. It runs once; the password is stored hashed in the database.
+2. In production, remove `SEED_ADMIN_PASSWORD` from the server's environment after that.
+3. Log in to the dashboard and change the password under **Admins & password**.
+4. Add other admins on the same page. Removing an admin logs them out within `ADMIN_RECHECK_SECONDS` (30 by default).
+
+## Test data
+
+- `python -m scripts.sample_profiles` adds 10 sample brides and 10 grooms; `--clear` removes them. **Remove them before launch.**
+- `python -m scripts.cleanup_test_data` shows what would be deleted; with `--yes` it deletes **all** app data except admin accounts (for a clean start before go-live). It can't be undone, so take a database backup first.
+- The test suites clean up after themselves, so you don't need it after running tests.
 
 ## Project layout
 
@@ -46,7 +84,7 @@ All settings are environment variables; see [.env.example](.env.example). With `
 app/
   main.py            application, middleware, router registration
   config.py          settings
-  database.py        engine and sessions
+  database.py        engine and sessions (pipelined pg8000 connections)
   models.py          SQLAlchemy models
   security.py        password hashing, JWT, OTP hashing
   deps.py            auth dependencies
@@ -54,7 +92,7 @@ app/
   integrations/      SMS, push, storage, Razorpay
   modules/           one package per feature (routes, schemas, service)
 alembic/             migrations
-scripts/             seed_admin, cleanup_test_data, walkthrough
+scripts/             seed_admin, sample_profiles, cleanup_test_data, walkthrough
 tests/               end-to-end suites (run against a live server)
 ```
 
@@ -68,22 +106,33 @@ python -m alembic revision --autogenerate -m "describe change"
 
 ### Tests
 
-The suites call a running server (and, for `wallet`, the database directly). Start the server, then:
+The suites call a running server (start it first) and remove everything they create.
 
 ```bash
 python -m tests.smoke
 python -m tests.wallet
 python -m tests.profiles
 python -m tests.features
+python -m tests.marketplace
+python -m tests.account
+python -m tests.browse
 ```
 
-`python -m scripts.walkthrough` runs an interactive demo of the full scratch-card flow.
+## Performance
+
+The database is in Mumbai, so every round trip costs about 40 ms. The code keeps them low:
+
+- Connections are pipelined (`app/pg_pipeline.py`) and pinged only after 10 s idle, because the pooler drops idle connections.
+- List endpoints get their total with `count() OVER ()` and category counts with `count() FILTER`, in one query each.
+- Admin access re-checks are cached for `ADMIN_RECHECK_SECONDS`.
+
+Typical times from India: home, matches and search about 0.2 s; admin pages up to about 0.3 s.
 
 ## API conventions
 
 - Base path `/api/v1`; authenticate with `Authorization: Bearer <accessToken>`.
 - JSON uses camelCase. Money is a two-decimal string (`"500.00"`); timestamps are UTC ISO 8601.
-- Errors: `{"error": {"code": "...", "message": "...", "details": [...]}}`. `message` is safe to show to users.
+- Errors: `{"error": {"code": "...", "message": "...", "details": [...]}}`. `message` is safe to show to users. Invalid input returns 400.
 
 ## Deployment
 
@@ -92,11 +141,11 @@ docker build -t haldi-api .
 docker run -p 8080:8080 --env-file .env.production haldi-api
 ```
 
-The container applies migrations on start. Health check: `GET /health`. After the first deploy, run `python -m scripts.seed_admin` once and change the admin password.
+The container applies migrations on start. Health check: `GET /health`. After the first deploy, run `python -m scripts.seed_admin` once (see [Admin accounts](#admin-accounts)).
 
 ## Security notes
 
-- Row Level Security is enabled on all tables, so the Supabase Data API cannot read them.
+- Row Level Security is enabled on all tables, so the Supabase Data API can't read them.
 - Passwords are bcrypt-hashed; OTP codes are stored as keyed hashes.
-- Login, OTP and claim endpoints are rate limited.
-- Card assignment, dispatch, claims and wallet movements use row locks and unique references, so concurrent or retried requests cannot double-apply.
+- Login, OTP and coupon endpoints are rate limited.
+- Payments, coupon redemption and wallet movements use row locks and unique references, so retried requests can't apply twice.

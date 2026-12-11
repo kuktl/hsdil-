@@ -1,10 +1,14 @@
+import time
 from dataclasses import dataclass
 
 import jwt
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.config import settings
+from app.database import SessionLocal
 from app.errors import forbidden, unauthorized
+from app.models import User
 from app.security import read_access_token
 
 _bearer = HTTPBearer(auto_error=False, description="The accessToken returned by login")
@@ -33,11 +37,36 @@ def require_auth(
     return user
 
 
+# Admin access tokens are checked against the database, so a removed admin loses access within
+# ADMIN_RECHECK_SECONDS instead of when their access token runs out. The answer is cached for
+# that long so the dashboard doesn't pay a database round trip on every request.
+_admin_active: dict[int, tuple[bool, float]] = {}
+
+
+def forget_admin(user_id: int) -> None:
+    """Re-check this admin on their next request (call after changing their status)."""
+    _admin_active.pop(user_id, None)
+
+
+def _admin_is_active(user_id: int) -> bool:
+    cached = _admin_active.get(user_id)
+    if cached and cached[1] > time.monotonic():
+        return cached[0]
+    with SessionLocal() as db:
+        u = db.get(User, user_id)
+        ok = u is not None and u.role == "ADMIN" and u.status == "ACTIVE" and u.deleted_at is None
+    _admin_active[user_id] = (ok, time.monotonic() + settings.ADMIN_RECHECK_SECONDS)
+    return ok
+
+
 def require_role(*roles: str):
     def checker(request: Request, user: CurrentUser = Depends(require_auth)) -> CurrentUser:
         if user.role not in roles:
             request.state.log_hint = f"Requires {' or '.join(roles)}; caller is {user.role} #{user.id}."
             raise forbidden()
+        if user.role == "ADMIN" and not _admin_is_active(user.id):
+            request.state.log_hint = f"Admin #{user.id} was removed or blocked."
+            raise unauthorized("This admin account no longer has access")
         return user
 
     return checker

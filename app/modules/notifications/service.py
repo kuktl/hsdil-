@@ -122,20 +122,23 @@ def forget_device(db: Session, user_id: int, token: str) -> None:
 
 
 def list_mine(db: Session, user_id: int, unread_only: bool, limit: int, offset: int) -> dict:
-    query = select(Notification).where(Notification.user_id == user_id)
+    """One page of notifications with the total and unread count, in a single query."""
+    mine = Notification.user_id == user_id
+    unread_count = (
+        select(func.count()).where(mine, Notification.read_at.is_(None)).select_from(Notification).scalar_subquery()
+    )
+    query = select(Notification, func.count().over().label("total"), unread_count.label("unread")).where(mine)
     if unread_only:
         query = query.where(Notification.read_at.is_(None))
-    rows = db.scalars(query.order_by(Notification.id.desc()).limit(limit).offset(offset)).all()
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    unread = (
-        db.scalar(
-            select(func.count())
-            .select_from(Notification)
-            .where(Notification.user_id == user_id, Notification.read_at.is_(None))
-        )
-        or 0
-    )
-    return {"data": list(rows), "total": total, "unread": unread}
+    rows = db.execute(query.order_by(Notification.id.desc()).limit(limit).offset(offset)).all()
+    if rows:
+        return {"data": [r[0] for r in rows], "total": rows[0].total, "unread": rows[0].unread}
+    # Empty page (none at all, or past the end): the counts still have to come from somewhere.
+    counts = select(func.count(), unread_count).select_from(Notification).where(mine)
+    if unread_only:
+        counts = counts.where(Notification.read_at.is_(None))
+    total, unread = db.execute(counts).one()
+    return {"data": [], "total": total or 0, "unread": unread or 0}
 
 
 def mark_read(db: Session, user_id: int, ids: list[int] | None) -> int:

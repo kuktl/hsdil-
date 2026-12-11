@@ -94,11 +94,8 @@ def upload(path: str, token: str, data: bytes, name: str = "photo.png", kind: st
 
 def main() -> int:
     print(f"Testing profiles against {BASE}\n")
-    s, d = req(
-        "POST",
-        "/auth/login",
-        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
-    )
+    admin_phone, admin_password = cleanup.test_admin()
+    s, d = req("POST", "/auth/login", json={"phone": admin_phone, "password": admin_password})
     admin = d["accessToken"]
     cust, cust_phone = signup("CUSTOMER", "Bindhu")
 

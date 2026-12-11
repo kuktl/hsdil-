@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     JWT_ACCESS_SECRET: str = Field(min_length=32)
     ACCESS_TOKEN_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_DAYS: int = Field(default=30, gt=0)
+    # How often an admin's access is re-checked, so a removed admin is locked out this fast.
+    ADMIN_RECHECK_SECONDS: int = Field(default=30, ge=0, le=900)
 
     OTP_PROVIDER: Literal["console", "msg91"] = "console"
     MSG91_AUTH_KEY: str = ""

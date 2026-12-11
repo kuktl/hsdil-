@@ -16,6 +16,8 @@ import httpx
 from dotenv import load_dotenv
 from sqlalchemy import text
 
+from tests.cleanup import test_admin
+
 with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -146,12 +148,10 @@ def cleanup() -> None:
 
 def main() -> int:
     print(f"Testing the marketplace against {BASE}\n")
-    s, d = req(
-        "POST",
-        "/auth/login",
-        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
-    )
+    admin_phone, admin_password = test_admin()
+    s, d = req("POST", "/auth/login", json={"phone": admin_phone, "password": admin_password})
     admin = d["accessToken"]
+    created_users.append(d["user"]["id"])
 
     print("  -- Mediator sign-up and ID check --")
     med, med_id = sign_up(phone(), "MEDIATOR", "Ramakrishna Kandula")

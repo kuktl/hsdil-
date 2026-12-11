@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Literal
 
 from app.modules.auth.schemas import PublicUser
-from app.modules.common import CamelModel, Email, Name, Phone
+from app.modules.common import CamelModel, Email, Name, Password, Phone
 
 
 class WalletOut(CamelModel):
@@ -43,6 +43,23 @@ class CreateMediatorIn(CamelModel):
     email: Email | None = None
 
     model_config = {"json_schema_extra": {"example": {"name": "Ravi Kumar", "phone": "9812345678"}}}
+
+
+class CreateAdminIn(CamelModel):
+    name: Name
+    phone: Phone
+    email: Email | None = None
+    password: Password
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {"name": "Priya (office)", "phone": "9876500000", "password": "FirstPassword2026"}
+        }
+    }
+
+
+class AdminList(CamelModel):
+    data: list[PublicUser]
 
 
 class UserOut(CamelModel):

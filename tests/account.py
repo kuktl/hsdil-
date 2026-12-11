@@ -81,11 +81,8 @@ def mediator_with_cards(admin: str, name: str, count: int) -> tuple[str, int, li
 
 def main() -> int:
     print(f"Testing account deletion and the website against {BASE}\n")
-    s, d = req(
-        "POST",
-        "/auth/login",
-        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
-    )
+    admin_phone, admin_password = cleanup.test_admin()
+    s, d = req("POST", "/auth/login", json={"phone": admin_phone, "password": admin_password})
     admin = d["accessToken"]
 
     print("  -- Web pages --")
@@ -191,6 +188,42 @@ def main() -> int:
     print("  -- Admin accounts --")
     s, d = req("DELETE", "/me", admin)
     check("an admin can't delete their account here (403)", s == 403, d)
+
+    print("  -- Adding and removing admins from the dashboard --")
+    staff_phone = phone()
+    body = {"name": "Test Admin", "phone": staff_phone, "password": "FirstPass2026"}
+    s, d = req("POST", "/admin/admins", admin, json={**body, "password": "short"})
+    check("password under 8 characters is refused", s == 400, d)
+    s, d = req("POST", "/admin/admins", admin, json=body)
+    staff_id = d.get("user", {}).get("id")
+    check("admin adds a new admin", s == 201 and d["user"]["role"] == "ADMIN", d)
+    s, d = req("POST", "/admin/admins", admin, json=body)
+    check("same phone twice is refused (409)", s == 409, d)
+    s, d = req("GET", "/admin/admins", admin)
+    check("new admin is in the admin list", s == 200 and staff_id in {a["id"] for a in d["data"]}, d)
+    s, d = req("POST", "/auth/login", json={"phone": staff_phone, "password": "FirstPass2026"})
+    staff = d.get("accessToken")
+    check("new admin can log in", s == 200 and staff, d)
+    s, d = req(
+        "POST",
+        "/auth/change-password",
+        staff,
+        json={"currentPassword": "FirstPass2026", "newPassword": "MyOwnPass2026"},
+    )
+    staff = d.get("accessToken", staff)
+    check("new admin changes the password", s == 200, d)
+    s, d = req("POST", "/auth/login", json={"phone": staff_phone, "password": "FirstPass2026"})
+    check("...the old password no longer works", s == 401, d)
+    s, d = req("GET", "/admin/admins", login(phone())["accessToken"])
+    check("a customer can't see the admin list", s == 403, d)
+    s, d = req("PATCH", f"/admin/admins/{staff_id}/status", staff, json={"status": "BLOCKED"})
+    check("can't remove your own access", s == 400, d)
+    s, d = req("PATCH", f"/admin/admins/{staff_id}/status", admin, json={"status": "BLOCKED"})
+    check("admin removes the new admin's access", s == 200 and d["user"]["status"] == "BLOCKED", d)
+    s, d = req("GET", "/admin/admins", staff)
+    check("...and they are logged out", s in (401, 403), d)
+    s, d = req("POST", "/auth/login", json={"phone": staff_phone, "password": "MyOwnPass2026"})
+    check("...and can't log in again", s == 403, d)
 
     print("  -- Admin deletes someone's account from the dashboard --")
     gone = login(phone(), "CUSTOMER", "Deleted By Admin")

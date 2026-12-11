@@ -234,7 +234,10 @@ def search(
     with_photo: bool = Query(False, alias="withPhoto"),
     sort: Literal["newest", "match", "views", "active"] = Query("newest"),
     looking_for: LookingFor | None = Query(
-        None, alias="lookingFor", description="Brides or grooms (default: the opposite of my profile)"
+        None,
+        alias="lookingFor",
+        description="Ignored: customers always see the other side (grooms see brides, brides see grooms)",
+        deprecated=True,
     ),
     page: Page = Depends(pagination),
     me: CurrentUser = Depends(customer_only),
@@ -254,18 +257,17 @@ def search(
         "joined": joined,
         "with_photo": with_photo,
         "sort": sort,
-        "looking_for": looking_for,
     }
     return {**service.search(db, me.id, filters, page.limit, page.offset), "page": page.page, "limit": page.limit}
 
 
 @router.get("/browse/categories", response_model=CategoryList, summary="Home categories with profile counts")
 def categories(
-    looking_for: LookingFor | None = Query(None, alias="lookingFor"),
+    looking_for: LookingFor | None = Query(None, alias="lookingFor", description="Ignored", deprecated=True),
     me: CurrentUser = Depends(customer_only),
     db: Session = Depends(get_db),
 ):
-    return service.categories(db, me.id, looking_for)
+    return service.categories(db, me.id)
 
 
 @router.get("/me/profile-views", response_model=ViewerList, summary="Who viewed my profile")

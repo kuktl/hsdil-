@@ -6,16 +6,35 @@
     finally:
         cleanup.since(marker)
 
+Suites log in as a throwaway admin from `test_admin()` rather than the real one, so they keep
+working after the real admin changes their password (and in production, where the seed
+password is no longer in .env).
+
 Everything with an id above the marker is removed: customers, mediators, "Test Admin"
 logins, profiles and photos, wallets, payments, cards, batches, leads and the rest. Real
 admins and the sample profiles (phones 69999...) are never touched. Run the tests while nobody
 else is signing up on the same database.
 """
 
+import secrets
+
 from sqlalchemy import text
 
-from app.database import engine
+from app.database import SessionLocal, engine
 from app.integrations import storage
+from app.modules.users.service import create_user
+
+TEST_ADMIN_NAME = "Test Admin"  # since() removes every admin with this name
+
+
+def test_admin() -> tuple[str, str]:
+    """Creates a throwaway admin and returns its (phone, password)."""
+    phone = "9" + "".join(secrets.choice("0123456789") for _ in range(9))
+    password = secrets.token_urlsafe(12)
+    with SessionLocal() as db:
+        create_user(db, role="ADMIN", name=TEST_ADMIN_NAME, phone=phone, password=password)
+    return phone, password
+
 
 _TABLES = ("users", "customer_profiles", "coupon_batches", "leads")
 
@@ -63,9 +82,9 @@ def since(marker: dict[str, int]) -> None:
             c.execute(
                 text(
                     "SELECT id FROM users WHERE id > :m AND phone NOT LIKE '69999%'"
-                    " AND (role <> 'ADMIN' OR name = 'Test Admin')"
+                    " AND (role <> 'ADMIN' OR name = :admin)"
                 ),
-                {"m": marker["users"]},
+                {"m": marker["users"], "admin": TEST_ADMIN_NAME},
             ).scalars()
         )
         profiles = list(

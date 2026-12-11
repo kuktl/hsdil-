@@ -35,6 +35,7 @@ from app.modules.profiles.routes import customer_router as customer_profile_rout
 from app.modules.profiles.routes import photo_router as profile_photo_router
 from app.modules.reports.routes import router as reports_router
 from app.modules.users.routes import admin_router as admin_users_router
+from app.modules.users.routes import admins_router
 from app.modules.users.routes import router as users_router
 from app.modules.wallet.routes import admin_router as admin_wallet_router
 from app.modules.wallet.routes import mediator_router as mediator_wallet_router
@@ -197,6 +198,7 @@ for router in (
     notifications_router,
     leads_router,
     admin_users_router,
+    admins_router,
     admin_profiles_router,
     admin_coupons_router,
     admin_wallet_router,

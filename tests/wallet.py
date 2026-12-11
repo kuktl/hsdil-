@@ -152,7 +152,7 @@ def main() -> int:
 
     # What the URLs show
     med_token = otp_login(phone)
-    admin_token = login(os.environ["SEED_ADMIN_PHONE"], os.environ["SEED_ADMIN_PASSWORD"])
+    admin_token = login(*cleanup.test_admin())
 
     s, body = api("GET", "/api/v1/mediator/wallet", med_token)
     w = body["wallet"] if s == 200 else {}

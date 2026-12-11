@@ -129,11 +129,8 @@ def _my_profile(db: Session, user_id: int) -> CustomerProfile:
     return p
 
 
-def _wanted_gender(viewer: CustomerProfile, looking_for: str | None) -> str:
-    if looking_for == "BRIDE":
-        return "FEMALE"
-    if looking_for == "GROOM":
-        return "MALE"
+def _wanted_gender(viewer: CustomerProfile) -> str:
+    """Customers only ever see the other side: grooms see brides, brides see grooms."""
     return "FEMALE" if viewer.gender == "MALE" else "MALE"
 
 
@@ -191,12 +188,12 @@ def tags(p: CustomerProfile) -> list[str]:
     return out
 
 
-def _visible(viewer: CustomerProfile, user_id: int, looking_for: str | None = None):
+def _visible(viewer: CustomerProfile, user_id: int):
     blocked = exists().where(ProfileBlock.user_id == user_id, ProfileBlock.profile_id == CustomerProfile.id)
     return and_(
         CustomerProfile.status == "APPROVED",
         CustomerProfile.id != viewer.id,
-        CustomerProfile.gender == _wanted_gender(viewer, looking_for),
+        CustomerProfile.gender == _wanted_gender(viewer),
         ~blocked,
         or_(
             CustomerProfile.user_id.is_(None),
@@ -357,7 +354,7 @@ def matches(db: Session, user_id: int, tab: str, limit: int, offset: int) -> dic
 
 
 def _filtered(db: Session, viewer: CustomerProfile, user_id: int, f: dict):
-    query = select(CustomerProfile).where(_visible(viewer, user_id, f.get("looking_for")))
+    query = select(CustomerProfile).where(_visible(viewer, user_id))
     if f.get("q"):
         like = f"%{f['q'].strip()}%"
         query = query.where(
@@ -436,10 +433,10 @@ def _page_with_total(db: Session, query, limit: int, offset: int) -> tuple[list,
     return [], db.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
 
 
-def categories(db: Session, user_id: int, looking_for: str | None) -> dict:
+def categories(db: Session, user_id: int) -> dict:
     """How many profiles each home-screen category has right now."""
     viewer = _my_profile(db, user_id)
-    visible = _visible(viewer, user_id, looking_for)
+    visible = _visible(viewer, user_id)
     # Every category's count in one query (count ... FILTER (WHERE ...)), not one query each.
     sql_cats = [c for c in CATEGORIES if c != "HOROSCOPE"]
     row = db.execute(
@@ -453,7 +450,7 @@ def categories(db: Session, user_id: int, looking_for: str | None) -> dict:
         pool = db.scalars(select(CustomerProfile).where(visible).limit(CANDIDATE_POOL))
         counts["HOROSCOPE"] = sum(1 for p in pool if (horoscope.for_pair(viewer, p) or 0) >= GOOD_GUNAS)
     return {
-        "looking_for": "BRIDE" if _wanted_gender(viewer, looking_for) == "FEMALE" else "GROOM",
+        "looking_for": "BRIDE" if _wanted_gender(viewer) == "FEMALE" else "GROOM",
         "total": total,
         "data": [{"code": c, "count": counts[c] or 0} for c in CATEGORIES],
     }
@@ -518,11 +515,12 @@ def unblock(db: Session, user_id: int, profile_id: int) -> dict:
     return {"blocked": False}
 
 
-def _target(db: Session, user_id: int, profile_id: int) -> CustomerProfile:
+def _target(db: Session, user_id: int, viewer: CustomerProfile, profile_id: int) -> CustomerProfile:
     p = db.get(CustomerProfile, profile_id)
     owner = db.get(User, p.user_id) if p and p.user_id else None
     blocked = db.get(ProfileBlock, (user_id, profile_id)) is not None
-    if p is None or p.status != "APPROVED" or (owner and owner.status != "ACTIVE") or blocked:
+    other_side = p is not None and p.gender == _wanted_gender(viewer)
+    if p is None or p.status != "APPROVED" or (owner and owner.status != "ACTIVE") or blocked or not other_side:
         raise AppError(404, "PROFILE_REMOVED", "This profile is no longer available")
     return p
 
@@ -565,7 +563,7 @@ def _contact(db: Session, user_id: int, viewer: CustomerProfile, p: CustomerProf
 
 def view(db: Session, user_id: int, profile_id: int) -> dict:
     viewer = _my_profile(db, user_id)
-    p = _target(db, user_id, profile_id)
+    p = _target(db, user_id, viewer, profile_id)
     _record_view(db, user_id, viewer, p)
     member = True
     accepted = _accepted_between(db, user_id, viewer.id, p)
@@ -635,7 +633,7 @@ def horoscope_visible(db: Session, viewer_id: int, viewer_role: str, p: Customer
 
 def unlock_contact(db: Session, user_id: int, profile_id: int) -> dict:
     viewer = _my_profile(db, user_id)
-    p = _target(db, user_id, profile_id)
+    p = _target(db, user_id, viewer, profile_id)
     c = _contact(db, user_id, viewer, p)
     if c["state"] == "LOCKED":
         raise membership_required("Get a membership to see contact numbers")
@@ -651,7 +649,7 @@ def unlock_contact(db: Session, user_id: int, profile_id: int) -> dict:
 
 def send_interest(db: Session, user_id: int, profile_id: int) -> dict:
     viewer = _my_profile(db, user_id)
-    p = _target(db, user_id, profile_id)
+    p = _target(db, user_id, viewer, profile_id)
     existing = db.scalar(select(Interest).where(Interest.from_user_id == user_id, Interest.to_profile_id == p.id))
     if existing is not None:
         return {"status": existing.status, "message": "You've already sent an interest"}
@@ -708,21 +706,31 @@ def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> d
         .where(Interest.to_profile_id == viewer.id)
     )
     sent_q = select(Interest, Interest.to_profile_id.label("other_profile_id")).where(Interest.from_user_id == user_id)
-    if box == "received":
-        query = received_q.where(Interest.status != "DECLINED")
-    elif box == "sent":
-        query = sent_q
-    else:
-        query = received_q.where(Interest.status == "ACCEPTED").union_all(sent_q.where(Interest.status == "ACCEPTED"))
-    sub = query.subquery()
-    rows = db.execute(select(sub).order_by(sub.c.created_at.desc()).limit(limit).offset(offset)).all()
-    other_ids = [r[-1] for r in rows]
-    profiles = {p.id: p for p in db.scalars(select(CustomerProfile).where(CustomerProfile.id.in_(other_ids)))}
-    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()), True)}
+    tabs = {
+        "received": received_q.where(Interest.status != "DECLINED"),
+        "sent": sent_q,
+        "accepted": received_q.where(Interest.status == "ACCEPTED").union_all(
+            sent_q.where(Interest.status == "ACCEPTED")
+        ),
+    }
+    # The three tab counts ride along with the page in one query; an empty page asks for them alone.
+    tab_counts = [
+        select(func.count()).select_from(q.subquery()).scalar_subquery().label(f"n_{name}") for name, q in tabs.items()
+    ]
+    sub = tabs[box].subquery()
+    rows = db.execute(select(sub, *tab_counts).order_by(sub.c.created_at.desc()).limit(limit).offset(offset)).all()
+    n = rows[0]._mapping if rows else db.execute(select(*tab_counts)).one()._mapping
+    other_ids = [r._mapping["other_profile_id"] for r in rows]
+    profiles = (
+        {p.id: p for p in db.scalars(select(CustomerProfile).where(CustomerProfile.id.in_(other_ids)))}
+        if other_ids
+        else {}
+    )
+    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()), True)} if profiles else {}
     out = []
     for r in rows:
         m = r._mapping
-        other = profiles.get(r[-1])
+        other = profiles.get(m["other_profile_id"])
         if other is None:
             continue
         direction = "RECEIVED" if m["from_user_id"] != user_id else "SENT"
@@ -741,28 +749,14 @@ def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> d
             }
         )
 
-    # The three tab counts in one query; the current tab's count is also the list total.
-    def count_of(q):
-        return select(func.count()).select_from(q.subquery()).scalar_subquery()
-
-    received_n, sent_n, accepted_n = db.execute(
-        select(
-            count_of(received_q.where(Interest.status != "DECLINED")),
-            count_of(sent_q),
-            count_of(
-                received_q.where(Interest.status == "ACCEPTED").union_all(sent_q.where(Interest.status == "ACCEPTED"))
-            ),
-        )
-    ).one()
-    counts = {"received": received_n or 0, "sent": sent_n or 0, "accepted": accepted_n or 0}
-    total = counts["received"] if box == "received" else counts["sent"] if box == "sent" else counts["accepted"]
-    return {"data": out, "total": total, "counts": counts}
+    counts = {name: n[f"n_{name}"] or 0 for name in tabs}
+    return {"data": out, "total": counts[box], "counts": counts}
 
 
 def shortlist(db: Session, user_id: int, profile_id: int, on: bool) -> dict:
-    _my_profile(db, user_id)
+    viewer = _my_profile(db, user_id)
     if on:
-        _target(db, user_id, profile_id)
+        _target(db, user_id, viewer, profile_id)
         if db.get(Shortlist, (user_id, profile_id)) is None:
             db.add(Shortlist(user_id=user_id, profile_id=profile_id))
     else:

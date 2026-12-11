@@ -106,11 +106,8 @@ def ids(d: dict) -> set[int]:
 
 def main() -> int:
     print(f"Testing the members-only home against {BASE}\n")
-    s, d = req(
-        "POST",
-        "/auth/login",
-        json={"phone": os.environ["SEED_ADMIN_PHONE"], "password": os.environ["SEED_ADMIN_PASSWORD"]},
-    )
+    admin_phone, admin_password = cleanup.test_admin()
+    s, d = req("POST", "/auth/login", json={"phone": admin_phone, "password": admin_password})
     admin = d["accessToken"]
 
     print("  -- Profiles --")
@@ -188,7 +185,11 @@ def main() -> int:
     s, d = req("GET", "/search?limit=100", groom)
     check("default: brides only for a groom", og not in ids(d) and gp not in ids(d), ids(d))
     s, d = req("GET", "/search?lookingFor=GROOM&limit=100", groom)
-    check("Brides/Grooms switch: grooms", og in ids(d) and nb not in ids(d), ids(d))
+    check("asking for grooms still shows only brides", og not in ids(d) and nb in ids(d), ids(d))
+    s, d = req("GET", f"/matches/{og}", groom)
+    check("a groom can't open another groom's profile", s == 404, d)
+    s, d = req("PUT", f"/matches/{og}/shortlist", groom)
+    check("a groom can't shortlist another groom", s == 404, d)
     s, d = req("GET", "/search?category=HOROSCOPE&limit=100", groom)
     check("Horoscope match category answers", s == 200, d)
 

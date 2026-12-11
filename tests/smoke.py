@@ -22,8 +22,6 @@ with contextlib.suppress(AttributeError):
 
 load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
-ADMIN_PHONE = os.environ["SEED_ADMIN_PHONE"]
-ADMIN_PASSWORD = os.environ["SEED_ADMIN_PASSWORD"]
 
 passed = failed = 0
 client = httpx.Client(base_url=BASE, timeout=30)
@@ -203,14 +201,15 @@ def main() -> int:
     check("fake token is rejected (401)", r.status == 401, r)
 
     # Admin
-    r = call("POST", "/api/v1/auth/login", {"phone": ADMIN_PHONE, "password": "wrong-password"})
+    admin_phone, admin_password = cleanup.test_admin()
+    r = call("POST", "/api/v1/auth/login", {"phone": admin_phone, "password": "wrong-password"})
     check("wrong password is rejected (401)", r.status == 401, r)
 
-    r = call("POST", "/api/v1/auth/login", {"phone": ADMIN_PHONE, "password": ADMIN_PASSWORD})
+    r = call("POST", "/api/v1/auth/login", {"phone": admin_phone, "password": admin_password})
     check("admin can log in", r.status == 200 and r.body["user"]["role"] == "ADMIN", r)
     admin_token = r.body["accessToken"]
 
-    r = otp_login(ADMIN_PHONE)
+    r = otp_login(admin_phone)
     check("admins can't use OTP login (403: they use a password)", r.status == 403, r)
 
     med_phone = random_phone()
