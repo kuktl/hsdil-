@@ -619,16 +619,16 @@ def view(db: Session, user_id: int, profile_id: int) -> dict:
 
 
 def horoscope_visible(db: Session, viewer_id: int, viewer_role: str, p: CustomerProfile) -> bool:
-    """Admins and the owner always; members when the profile is live and the horoscope isn't private
-    (or their interest was accepted)."""
+    """Admins and the owner always; members of the other side when the profile is live and the
+    horoscope isn't private (or their interest was accepted)."""
     if viewer_role == "ADMIN" or p.user_id == viewer_id:
         return True
     if viewer_role != "CUSTOMER" or p.status != "APPROVED" or active_membership(db, viewer_id) is None:
         return False
-    if not p.horoscope_private:
-        return True
     mine = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == viewer_id))
-    return mine is not None and _accepted_between(db, viewer_id, mine.id, p)
+    if mine is None or not mine.gender or p.gender != _wanted_gender(mine):
+        return False
+    return not p.horoscope_private or _accepted_between(db, viewer_id, mine.id, p)
 
 
 def unlock_contact(db: Session, user_id: int, profile_id: int) -> dict:

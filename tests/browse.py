@@ -190,6 +190,14 @@ def main() -> int:
     check("a groom can't open another groom's profile", s == 404, d)
     s, d = req("PUT", f"/matches/{og}/shortlist", groom)
     check("a groom can't shortlist another groom", s == 404, d)
+    with engine.connect() as c:
+        sql = text("SELECT profile_id, id FROM profile_photos WHERE profile_id IN (:a, :b)")
+        photo_of = dict(c.execute(sql, {"a": og, "b": nb}).tuples().all())
+    auth = {"Authorization": f"Bearer {groom}"}
+    r = client.get(f"/profiles/{nb}/photos/{photo_of[nb]}", headers=auth)
+    check("a groom sees a bride's photo", r.status_code == 200 and r.content.startswith(PNG[:8]), r.status_code)
+    r = client.get(f"/profiles/{og}/photos/{photo_of[og]}", headers=auth)
+    check("...but not another groom's photo (403)", r.status_code == 403, r.status_code)
     s, d = req("GET", "/search?category=HOROSCOPE&limit=100", groom)
     check("Horoscope match category answers", s == 200, d)
 

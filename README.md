@@ -65,6 +65,21 @@ All settings are environment variables; see [.env.example](.env.example) for eve
 
 With `ENVIRONMENT=production` the server refuses to start while a development stand-in (`OTP_PROVIDER=console`, `PUSH_PROVIDER=console`, `PAYMENT_PROVIDER=fake`) is configured.
 
+## File storage (photos, horoscopes, ID proofs)
+
+Files are never public; the API serves each one only to people allowed to see it.
+
+- `STORAGE_PROVIDER=local` (default) keeps them in `uploads/`. Fine on a laptop.
+- `STORAGE_PROVIDER=supabase` keeps them in a **private** Supabase Storage bucket. **Required on a server**, because a server's own disk is wiped on every deploy (production refuses to start with `local`).
+
+To switch to Supabase:
+
+1. In Supabase, open Project Settings → API. Copy the Project URL into `SUPABASE_URL` and the `service_role` key into `SUPABASE_SERVICE_KEY` in `.env` (secret: it can read every file).
+2. `python -m scripts.setup_storage --copy` creates the private bucket (`SUPABASE_BUCKET`, default `haldi-private`) and copies the existing files into it.
+3. Set `STORAGE_PROVIDER=supabase` and restart the server.
+
+Recently viewed files are kept in the server's memory (`STORAGE_CACHE_MB`, default 64), so popular photos don't go back to storage each time. This is safe because every upload gets a new random file name.
+
 ## Admin accounts
 
 1. `python -m scripts.seed_admin` creates the **first** admin from `SEED_ADMIN_NAME`, `SEED_ADMIN_PHONE` and `SEED_ADMIN_PASSWORD`. It runs once; the password is stored hashed in the database.
@@ -92,7 +107,7 @@ app/
   integrations/      SMS, push, storage, Razorpay
   modules/           one package per feature (routes, schemas, service)
 alembic/             migrations
-scripts/             seed_admin, sample_profiles, cleanup_test_data, walkthrough
+scripts/             seed_admin, setup_storage, sample_profiles, cleanup_test_data, walkthrough
 tests/               end-to-end suites (run against a live server)
 ```
 

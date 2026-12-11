@@ -35,10 +35,29 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
+    # Where photos, horoscopes and ID proofs are kept: "local" (UPLOAD_DIR) or a private
+    # Supabase Storage bucket. Servers need "supabase": their own disk is wiped on every deploy.
+    STORAGE_PROVIDER: Literal["local", "supabase"] = "local"
     UPLOAD_DIR: str = "uploads"
+    SUPABASE_URL: str = ""
+    SUPABASE_SERVICE_KEY: str = ""
+    SUPABASE_BUCKET: str = "haldi-private"
+    # Recently read files kept in memory, so popular photos don't go back to storage (0 = off).
+    STORAGE_CACHE_MB: int = Field(default=64, ge=0, le=2048)
     # App-store reviewers can't receive our SMS. "phone:code,phone:code" logs those numbers in
     # with a fixed code and sends no SMS. Use numbers nobody owns, and only these accounts.
     REVIEW_LOGINS: str = ""
+
+    @field_validator("SUPABASE_URL")
+    @classmethod
+    def _supabase_project_url(cls, v: str) -> str:
+        """Keep only https://<project>.supabase.co, so a URL copied with /rest/v1 on the end still works."""
+        if not v.strip():
+            return ""
+        parts = urlsplit(v.strip())
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("must look like https://<project-id>.supabase.co")
+        return f"https://{parts.netloc}"
 
     @field_validator("DATABASE_URL")
     @classmethod
@@ -58,12 +77,16 @@ class Settings(BaseSettings):
     def _real_services_in_production(self):
         if self.OTP_PROVIDER == "msg91" and not (self.MSG91_AUTH_KEY and self.MSG91_TEMPLATE_ID):
             raise ValueError("OTP_PROVIDER=msg91 requires MSG91_AUTH_KEY and MSG91_TEMPLATE_ID")
+        if self.STORAGE_PROVIDER == "supabase" and not (self.SUPABASE_URL and self.SUPABASE_SERVICE_KEY):
+            raise ValueError("STORAGE_PROVIDER=supabase requires SUPABASE_URL and SUPABASE_SERVICE_KEY")
         if self.ENVIRONMENT != "production":
             return self
         if self.OTP_PROVIDER == "console":
             raise ValueError("OTP_PROVIDER=console is for development only")
         if self.PAYMENT_PROVIDER == "fake":
             raise ValueError("PAYMENT_PROVIDER=fake is for development only")
+        if self.STORAGE_PROVIDER == "local":
+            raise ValueError("STORAGE_PROVIDER=local is for development only (a server's disk is wiped on deploy)")
         if not (self.RAZORPAY_KEY_ID and self.RAZORPAY_KEY_SECRET and self.RAZORPAY_WEBHOOK_SECRET):
             raise ValueError("RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET are required")
         return self

@@ -434,13 +434,35 @@ def read_horoscope(db: Session, viewer_id: int, viewer_role: str, profile_id: in
 
 
 def read_photo(db: Session, viewer_id: int, viewer_role: str, profile_id: int, photo_id: int) -> tuple[bytes, str]:
-    p = get_profile(db, profile_id)
-    # Customers can see live profiles' photos (the app blurs them when the owner asked for that).
-    visible = viewer_role == "ADMIN" or p.user_id == viewer_id or (viewer_role == "CUSTOMER" and p.status == "APPROVED")
+    """The photo's bytes, for its owner, Admins, and customers on the other side when the profile is live
+    (the app blurs them when the owner asked for that). One query for the photo and both genders."""
+    viewer_gender = (
+        select(CustomerProfile.gender).where(CustomerProfile.user_id == viewer_id).limit(1).scalar_subquery()
+    )
+    row = db.execute(
+        select(
+            ProfilePhoto.storage_key,
+            ProfilePhoto.content_type,
+            CustomerProfile.user_id,
+            CustomerProfile.status,
+            CustomerProfile.gender,
+            viewer_gender,
+        )
+        .join(CustomerProfile, CustomerProfile.id == ProfilePhoto.profile_id)
+        .where(ProfilePhoto.id == photo_id, ProfilePhoto.profile_id == profile_id)
+    ).first()
+    if row is None:
+        raise not_found("Photo not found")
+    key, content_type, owner_id, status, gender, my_gender = row
+    other_side = my_gender is not None and gender is not None and gender != my_gender
+    visible = (
+        viewer_role == "ADMIN"
+        or owner_id == viewer_id
+        or (viewer_role == "CUSTOMER" and status == "APPROVED" and other_side)
+    )
     if not visible:
         raise forbidden("You can't see this photo")
-    photo = db.scalar(select(ProfilePhoto).where(ProfilePhoto.id == photo_id, ProfilePhoto.profile_id == p.id))
-    data = storage.read(photo.storage_key) if photo else None
+    data = storage.read(key)
     if data is None:
         raise not_found("Photo not found")
-    return data, photo.content_type
+    return data, content_type

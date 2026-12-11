@@ -9,7 +9,6 @@ import contextlib
 import os
 import random
 import sys
-from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
@@ -17,6 +16,7 @@ from sqlalchemy import delete, select
 
 from app.config import settings
 from app.database import SessionLocal
+from app.integrations import storage
 from app.models import CustomerProfile, OtpCode, PartnerCoupon, ProfilePhoto, User
 from app.modules.auth import otp
 from tests import cleanup
@@ -111,8 +111,7 @@ def main() -> int:
         prof = db.scalar(select(CustomerProfile).where(CustomerProfile.user_id == cust_id))
         if prof and s == 201:
             key = db.scalar(select(ProfilePhoto.storage_key).where(ProfilePhoto.profile_id == prof.id))
-    photo_file = Path(settings.UPLOAD_DIR) / key if key else None
-    check("photo file is on disk", photo_file is not None and photo_file.is_file(), key)
+    check("photo file is stored", key is not None and storage.exists(key), key)
 
     s, d = req("GET", "/me/deletion", cust)
     check("a customer can delete at any time", s == 200 and d == {"canDelete": True, "reasons": []}, d)
@@ -129,7 +128,7 @@ def main() -> int:
         (u.name, u.phone),
     )
     check("matrimony profile erased", prof is None)
-    check("photo file deleted", photo_file is not None and not photo_file.exists())
+    check("photo file deleted", key is not None and not storage.exists(key), key)
     s, d = req("DELETE", "/me", cust)
     check("deleting twice is harmless", s == 204, d)
     v = login(number, "CUSTOMER", "Back Again")
