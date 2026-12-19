@@ -26,7 +26,7 @@ from app.modules.auth.schemas import (
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 _WINDOW_SECONDS = 15 * 60
-_LIMIT = 20 if settings.is_production else 500
+_LIMIT = 20 if settings.is_server else 500
 _attempts: dict[str, deque[float]] = defaultdict(deque)
 _lock = threading.Lock()
 

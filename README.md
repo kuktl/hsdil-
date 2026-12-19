@@ -63,7 +63,15 @@ cp .env.example .env                                         # then set DATABASE
 
 All settings are environment variables; see [.env.example](.env.example) for every one with a description. `.env` holds secrets and is never committed.
 
-With `ENVIRONMENT=production` the server refuses to start while a development stand-in (`OTP_PROVIDER=console`, `PUSH_PROVIDER=console`, `PAYMENT_PROVIDER=fake`) is configured.
+`ENVIRONMENT` is one of:
+
+| Value | Where | What it allows |
+|---|---|---|
+| `development` | a laptop | everything: test OTP codes, test payments, files on disk, any `localhost` port |
+| `staging` | the online test server | test OTP codes and test payments (until the real keys arrive); files must be in the bucket; error details hidden |
+| `production` | real users | refuses to start with a stand-in (`OTP_PROVIDER=console`, `PAYMENT_PROVIDER=fake`, `STORAGE_PROVIDER=local`) or without the Razorpay keys |
+
+Staging shows the login code in the app, so anyone could log in as any phone number: use it only before launch, with test accounts.
 
 ## File storage (photos, horoscopes, ID proofs)
 
@@ -107,7 +115,7 @@ app/
   integrations/      SMS, push, storage, Razorpay
   modules/           one package per feature (routes, schemas, service)
 alembic/             migrations
-scripts/             seed_admin, setup_storage, sample_profiles, cleanup_test_data, walkthrough
+scripts/             deploy, seed_admin, setup_storage, sample_profiles, cleanup_test_data, walkthrough
 tests/               end-to-end suites (run against a live server)
 ```
 
@@ -149,14 +157,29 @@ Typical times from India: home, matches and search about 0.2 s; admin pages up t
 - JSON uses camelCase. Money is a two-decimal string (`"500.00"`); timestamps are UTC ISO 8601.
 - Errors: `{"error": {"code": "...", "message": "...", "details": [...]}}`. `message` is safe to show to users. Invalid input returns 400.
 
-## Deployment
+## Deployment (Google Cloud Run, Mumbai)
+
+The server runs on Cloud Run in `asia-south1` (Mumbai), next to the Supabase database. You need the [gcloud CLI](https://cloud.google.com/sdk/docs/install), signed in (`gcloud auth login`) with an account that has Owner access to the Haldi project.
 
 ```bash
-docker build -t haldi-api .
-docker run -p 8080:8080 --env-file .env.production haldi-api
+python -m scripts.deploy init     # once: creates .env.cloud from .env, with a new login secret
+#   then fill in GCP_PROJECT and GCP_ACCOUNT in .env.cloud
+python -m scripts.deploy setup    # once per project: turns on the services, creates the server account
+python -m scripts.deploy deploy   # every release
 ```
 
-The container applies migrations on start. Health check: `GET /health`. After the first deploy, run `python -m scripts.seed_admin` once (see [Admin accounts](#admin-accounts)).
+`deploy`:
+
+1. Checks the server settings and applies database migrations once, from the laptop. A bad setting stops here, before anything changes online.
+2. Stores the keys (`DATABASE_URL`, `JWT_ACCESS_SECRET`, `SUPABASE_SERVICE_KEY`, MSG91 and Razorpay secrets) in Secret Manager, kept in Mumbai. Unchanged keys are left alone.
+3. Uploads the code (`.gcloudignore` keeps `.env*`, `uploads/` and `tests/` out), builds the container and starts it with the other settings.
+4. Calls `/health` and prints the address.
+
+`.env.cloud` holds the server's settings and is git-ignored: never commit or share it. To go live, set `ENVIRONMENT=production`, the real OTP and Razorpay keys, `GRIEVANCE_OFFICER` and `MIN_INSTANCES=1` (no slow first request), then deploy again.
+
+Server size: 1 CPU, 512 MB, at most 2 servers. Each keeps 5 database connections and the Supabase free pooler allows about 15.
+
+Logs: GCP console → Cloud Run → haldi-api → Logs. Health check: `GET /health` (shows the environment). The first admin: `python -m scripts.seed_admin` (see [Admin accounts](#admin-accounts)); the database is shared, so existing admins already work.
 
 ## Security notes
 

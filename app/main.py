@@ -177,7 +177,11 @@ def favicon():
 def health():
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
-    return {"status": "ok", "time": datetime.now(UTC).isoformat().replace("+00:00", "Z")}
+    return {
+        "status": "ok",
+        "environment": settings.ENVIRONMENT,
+        "time": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
 
 
 v1 = APIRouter(prefix="/api/v1")

@@ -1,7 +1,7 @@
 """Server entry point: `python run.py`.
 
-Runs preflight checks (settings, database, migrations, port), then starts uvicorn. Outside
-production the server is restarted whenever a file under app/ changes.
+Runs preflight checks (settings, database, migrations, port), then starts uvicorn. On a
+developer's laptop the server is restarted whenever a file under app/ changes.
 """
 
 import socket
@@ -149,7 +149,10 @@ def main() -> None:
         )
     engine.dispose()
 
-    if settings.is_production:
+    if settings.ENVIRONMENT == "staging":
+        providers = f"OTP={settings.OTP_PROVIDER}, payments={settings.PAYMENT_PROVIDER}"
+        log.warn("STARTUP", f"STAGING ({providers}). Not for real users.")
+    if settings.is_server:
         serve(settings.PORT)
     else:
         run_with_auto_restart(settings.PORT)

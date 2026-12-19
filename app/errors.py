@@ -87,5 +87,5 @@ def register_error_handlers(app: FastAPI) -> None:
         request.state.error_message = "Unexpected error (traceback above)"
         log.error("SERVER", f"Unexpected error in {request.method} {request.url.path}")
         traceback.print_exception(exc)
-        detail = None if settings.is_production else repr(exc)
+        detail = None if settings.is_server else repr(exc)
         return _error_json(500, "SERVER_ERROR", "Something went wrong on our side", detail)

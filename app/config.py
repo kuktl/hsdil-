@@ -9,7 +9,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    ENVIRONMENT: Literal["development", "test", "production"] = "development"
+    # "staging" is the online test server: locked down like production, but it may still use the
+    # stand-in OTP (code shown in the app) and test payments until the real keys arrive.
+    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
     PORT: int = 4001
     CORS_ORIGINS: str = ""
     SITE_URL: str = "https://haldimatrimony.com"
@@ -79,14 +81,18 @@ class Settings(BaseSettings):
             raise ValueError("OTP_PROVIDER=msg91 requires MSG91_AUTH_KEY and MSG91_TEMPLATE_ID")
         if self.STORAGE_PROVIDER == "supabase" and not (self.SUPABASE_URL and self.SUPABASE_SERVICE_KEY):
             raise ValueError("STORAGE_PROVIDER=supabase requires SUPABASE_URL and SUPABASE_SERVICE_KEY")
-        if self.ENVIRONMENT != "production":
+        if not self.is_server:
+            return self
+        if self.STORAGE_PROVIDER == "local":
+            raise ValueError("STORAGE_PROVIDER=local is for development only (a server's disk is wiped on deploy)")
+        if not self.cors_origins:
+            raise ValueError("CORS_ORIGINS must list the admin dashboard's address")
+        if self.ENVIRONMENT == "staging":
             return self
         if self.OTP_PROVIDER == "console":
             raise ValueError("OTP_PROVIDER=console is for development only")
         if self.PAYMENT_PROVIDER == "fake":
             raise ValueError("PAYMENT_PROVIDER=fake is for development only")
-        if self.STORAGE_PROVIDER == "local":
-            raise ValueError("STORAGE_PROVIDER=local is for development only (a server's disk is wiped on deploy)")
         if not (self.RAZORPAY_KEY_ID and self.RAZORPAY_KEY_SECRET and self.RAZORPAY_WEBHOOK_SECRET):
             raise ValueError("RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET are required")
         return self
@@ -107,6 +113,11 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.ENVIRONMENT == "production"
+
+    @property
+    def is_server(self) -> bool:
+        """Running online (staging or production) rather than on a developer's laptop."""
+        return self.ENVIRONMENT in ("staging", "production")
 
 
 def _load() -> Settings:
