@@ -51,6 +51,17 @@ def _error_json(status: int, code: str, message: str, details: Any = None) -> JS
     return JSONResponse(status_code=status, content={"error": body})
 
 
+def server_error(request: Request, exc: Exception) -> JSONResponse:
+    """The 500 answer for an unexpected error. Built inside the middleware stack (see app.main),
+    so it still gets CORS headers and a browser shows "Something went wrong" rather than
+    "can't reach the server"."""
+    request.state.error_message = "Unexpected error (traceback above)"
+    log.error("SERVER", f"Unexpected error in {request.method} {request.url.path}")
+    traceback.print_exception(exc)
+    detail = None if settings.is_server else repr(exc)
+    return _error_json(500, "SERVER_ERROR", "Something went wrong on our side", detail)
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def app_error(request: Request, exc: AppError):
@@ -88,8 +99,4 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
-        request.state.error_message = "Unexpected error (traceback above)"
-        log.error("SERVER", f"Unexpected error in {request.method} {request.url.path}")
-        traceback.print_exception(exc)
-        detail = None if settings.is_server else repr(exc)
-        return _error_json(500, "SERVER_ERROR", "Something went wrong on our side", detail)
+        return server_error(request, exc)

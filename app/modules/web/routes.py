@@ -268,7 +268,9 @@ function drawPlans() {
     d.className = "plan" + (p.code === chosen ? " on" : "");
     const left = document.createElement("div");
     const name = document.createElement("b"); name.textContent = p.name + (p.popular ? " ★" : "");
-    const sub = document.createElement("small"); sub.textContent = (p.lifetime ? "Never expires" : p.months + " months") + " · " + p.features;
+    // Admin may already have written the length into the features line ("Never expires · ...").
+    const term = p.lifetime ? "Never expires" : p.months + " months";
+    const sub = document.createElement("small"); sub.textContent = p.features.includes(term) ? p.features : term + " · " + p.features;
     left.append(name, sub);
     const price = document.createElement("div"); price.className = "price"; price.textContent = rupee(p.price);
     d.append(left, price);

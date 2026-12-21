@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import engine
-from app.errors import register_error_handlers
+from app.errors import register_error_handlers, server_error
 from app.logger import bold, cyan, gray, green, log, red, yellow
 from app.modules.auth.routes import router as auth_router
 from app.modules.business.routes import router as business_router
@@ -102,6 +102,24 @@ app = FastAPI(
     redoc_url=None,
 )
 register_error_handlers(app)
+
+
+@app.middleware("http")
+async def log_and_secure(request: Request, call_next):
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:  # e.g. the database briefly unreachable
+        response = server_error(request, exc)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.method != "OPTIONS" and not request.url.path.startswith(_UNLOGGED_PATHS):  # skip CORS preflights
+        _log_request(request, response.status_code, start)
+    return response
+
+
+# Added last, so it wraps everything above: every answer, errors included, carries CORS headers.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -110,22 +128,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.middleware("http")
-async def log_and_secure(request: Request, call_next):
-    start = time.perf_counter()
-    try:
-        response = await call_next(request)
-    except Exception:
-        _log_request(request, 500, start)
-        raise
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    if request.method != "OPTIONS" and not request.url.path.startswith(_UNLOGGED_PATHS):  # skip CORS preflights
-        _log_request(request, response.status_code, start)
-    return response
 
 
 def _log_request(request: Request, status: int, start: float) -> None:

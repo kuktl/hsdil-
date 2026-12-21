@@ -111,8 +111,8 @@ page in the app.</p>
 
 <h2>Plans and payments</h2>
 <ul>
- <li>Plan prices include GST and are shown before you pay. A plan starts when payment succeeds and
-  ends on the date shown in the app; it does not renew by itself.</li>
+ <li>Plan prices are shown before you pay. GST (18%) is added at checkout and shown on your invoice.
+  A plan starts when payment succeeds and ends on the date shown in the app; it does not renew by itself.</li>
  <li>Bought on our website: payment is taken by Razorpay. Bought in the app: payment is taken by
   Apple or Google under their rules, and their refund process applies.</li>
  <li>A plan bought one way works in the app and on the website with the same mobile number.</li>

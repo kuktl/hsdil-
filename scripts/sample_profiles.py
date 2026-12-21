@@ -1,7 +1,8 @@
 # ruff: noqa: E501  (the sample tables are easier to read one profile per line)
 """Sample bride and groom profiles with photos, for trying the app's matches.
 
-    python -m scripts.sample_profiles            add 10 brides + 10 grooms (skips if already there)
+    python -m scripts.sample_profiles            add 10 brides + 10 grooms (if already there: refresh
+                                                 their job type and country, used by Home categories)
     python -m scripts.sample_profiles --clear    remove every sample profile and what touched it
 
 Sample accounts use phone numbers 69999 00001-00020 and their profiles are marked
@@ -21,7 +22,7 @@ from sqlalchemy import select, text
 from app.database import SessionLocal, engine
 from app.integrations import storage
 from app.logger import log
-from app.models import ProfilePhoto, User, utcnow
+from app.models import CustomerProfile, ProfilePhoto, User, utcnow
 from app.modules.profiles.service import new_profile
 
 with contextlib.suppress(AttributeError):
@@ -62,6 +63,33 @@ SIBLINGS = ["1 younger brother", "1 elder sister (married)", "No siblings", "1 e
 INCOME = ["6–8 LPA", "8–12 LPA", "12–18 LPA", "18–25 LPA", "25+ LPA"]
 COMMUNITIES = ["Reddy", "Velama", "Kamma", "Brahmin", "Goud", "Kapu"]
 CITIES = ["Hyderabad", "Bengaluru", "Karimnagar", "Warangal", "USA / NRI"]
+# Job type by employer, so every Home category (Software, Government, ...) has samples to show.
+SECTOR_BY_EMPLOYER = {
+    "Infosys": "SOFTWARE",
+    "Microsoft": "SOFTWARE",
+    "Swiggy": "SOFTWARE",
+    "Google": "SOFTWARE",
+    "Meta": "SOFTWARE",
+    "Amazon": "SOFTWARE",
+    "Deloitte": "PRIVATE",
+    "KPMG": "PRIVATE",
+    "Studio Lotus": "PRIVATE",
+    "Apollo Hospitals": "PRIVATE",
+    "L&T": "PRIVATE",
+    "Dr. Reddy's": "PRIVATE",
+    "Kendriya Vidyalaya": "GOVERNMENT",
+    "SBI": "GOVERNMENT",
+    "AIIMS": "GOVERNMENT",
+    "Telangana Police": "GOVERNMENT",
+    "TSGENCO": "GOVERNMENT",
+    "Own clinic": "SELF_EMPLOYED",
+    "Family business": "BUSINESS",
+}
+
+
+def _sector_and_country(row: tuple) -> tuple[str, str]:
+    employer, city = row[3], row[6]
+    return SECTOR_BY_EMPLOYER.get(employer, "OTHER"), "USA" if "USA" in city else "India"
 
 
 def _photo(gender: str, first_name: str) -> bytes:
@@ -86,6 +114,8 @@ def _profile_values(rng: random.Random, row: tuple, gender: str, phone: str) -> 
         "religion": "HINDU",
         "caste": caste,
         "city": city,
+        "job_sector": _sector_and_country(row)[0],
+        "country": _sector_and_country(row)[1],
         "marital_status": "NEVER_MARRIED",
         "diet": rng.choice(["VEGETARIAN", "NON_VEGETARIAN", "EGGETARIAN"]),
         "about": f"{profession} at {employer}, from a {rng.choice(['warm', 'close-knit', 'simple'])} family. "
@@ -129,7 +159,7 @@ def create() -> None:
     db = SessionLocal()
     try:
         if db.scalar(select(User.id).where(User.phone.like(f"{PHONE_PREFIX}%")).limit(1)):
-            log.info("SAMPLE", "Sample profiles are already there. Run with --clear first to recreate them.")
+            refresh(db)
             return
         made = 0
         for gender, rows in (("FEMALE", BRIDES), ("MALE", GROOMS)):
@@ -165,6 +195,18 @@ def create() -> None:
         log.success("SAMPLE", f"Added {made} sample profiles with photos. Remove them with --clear.")
     finally:
         db.close()
+
+
+def refresh(db) -> None:
+    """Samples made before job type and country existed: fill those in (Home categories use them)."""
+    by_name = {(row[0], row[1]): row for row in BRIDES + GROOMS}
+    profiles = db.scalars(select(CustomerProfile).where(CustomerProfile.source == "SAMPLE")).all()
+    for p in profiles:
+        row = by_name.get((p.name, p.surname))
+        if row:
+            p.job_sector, p.country = _sector_and_country(row)
+    db.commit()
+    log.success("SAMPLE", f"Samples already there: refreshed job type and country on {len(profiles)} of them.")
 
 
 def clear() -> None:
