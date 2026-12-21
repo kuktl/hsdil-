@@ -28,6 +28,10 @@ def forbidden(msg: str = "You don't have access to this") -> AppError:
     return AppError(403, "FORBIDDEN", msg)
 
 
+def password_change_required() -> AppError:
+    return AppError(403, "PASSWORD_CHANGE_REQUIRED", "Please choose your own password first")
+
+
 def not_found(msg: str = "Not found") -> AppError:
     return AppError(404, "NOT_FOUND", msg)
 

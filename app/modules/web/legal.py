@@ -1,4 +1,4 @@
-"""Privacy policy and terms of use, as HTML fragments.
+"""Privacy policy, terms of use, refund policy and contact details, as HTML fragments.
 
 DRAFT: written so the app-store listings have real pages to link to. A lawyer must review both
 before launch, and every [bracketed] item is a decision for the Haldi team.
@@ -116,8 +116,7 @@ page in the app.</p>
  <li>Bought on our website: payment is taken by Razorpay. Bought in the app: payment is taken by
   Apple or Google under their rules, and their refund process applies.</li>
  <li>A plan bought one way works in the app and on the website with the same mobile number.</li>
- <li>Refunds: [team to decide, e.g. no refund once the plan has started, except where the law
-  requires one].</li>
+ <li>Refunds and cancellations: see our <a href="/legal/refunds">refund policy</a>.</li>
 </ul>
 
 <h2>Coupons</h2>
@@ -141,4 +140,55 @@ India; disputes go to the courts of [city].</p>
 
 <h2>Contact</h2>
 <p>Email <a href="mailto:__EMAIL__">__EMAIL__</a>. See also our <a href="/legal/privacy">privacy policy</a>.</p>
+"""
+
+REFUNDS = """
+<h1>Refund and cancellation policy</h1>
+<p class="muted">Last updated __UPDATED__</p>
+__DRAFT__
+<p>Haldi Matrimony sells membership plans: access to member profiles and contact details for the
+period shown when you buy. It is a digital service, so nothing is shipped; a plan starts as soon as
+the payment succeeds.</p>
+
+<h2>Cancelling</h2>
+<p>Plans don't renew by themselves, so there is nothing to cancel to stop future charges. You can
+delete your account at any time from the app (Account &gt; Delete account) or at
+<a href="/account/delete">__SITE__/account/delete</a>.</p>
+
+<h2>When you get your money back</h2>
+<ul>
+ <li><b>Charged but the plan didn't start:</b> if money left your account but the plan isn't active
+  within 24 hours, write to us with the payment reference; we start the plan or refund in full.</li>
+ <li><b>Charged twice for the same plan:</b> the extra payment is refunded in full.</li>
+ <li><b>Failed payment:</b> if a payment fails but your bank shows a debit, the bank or Razorpay
+  usually reverses it within 5 to 7 working days. If not, write to us.</li>
+ <li><b>After a plan has started:</b> [team to decide, e.g. no refund once member contact details
+  have been viewed, except where the law requires one].</li>
+</ul>
+
+<h2>How refunds are paid</h2>
+<p>Refunds go back to the card, UPI or bank account you paid with, through Razorpay, and usually
+reach you within 5 to 7 working days after we approve them. Coupon discounts are not paid out in cash.</p>
+
+<h2>Plans bought in the app</h2>
+<p>Plans bought through the App Store or Google Play are charged by Apple or Google, and their refund
+rules and process apply. Ask them for a refund from your purchase history.</p>
+
+<h2>How to ask</h2>
+<p>Email <a href="mailto:__EMAIL__">__EMAIL__</a> or call __PHONE__ with your registered mobile number
+and the payment reference. We reply within 2 working days. See also our <a href="/legal/terms">terms of use</a>.</p>
+"""
+
+CONTACT = """
+<h1>Contact us</h1>
+<p>We're happy to help with your profile, plans, payments or coupons.</p>
+<h2>Haldi Matrimony</h2>
+<p>__BUSINESS__<br>__ADDRESS__</p>
+<p>Phone and WhatsApp: __PHONE__<br>
+Email: <a href="mailto:__EMAIL__">__EMAIL__</a><br>
+<span class="muted">Monday to Saturday, 10 am to 6 pm IST. We reply within 2 working days.</span></p>
+<h2>Privacy complaints</h2>
+<p>Grievance officer: __OFFICER__, at the email above.</p>
+<p class="muted">Policies: <a href="/legal/privacy">privacy</a> · <a href="/legal/terms">terms</a> ·
+<a href="/legal/refunds">refunds and cancellations</a></p>
 """

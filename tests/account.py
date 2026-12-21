@@ -89,6 +89,8 @@ def main() -> int:
     for path, text in (
         ("/legal/privacy", "Privacy policy"),
         ("/legal/terms", "Terms of use"),
+        ("/legal/refunds", "Refund and cancellation policy"),
+        ("/contact", "Contact us"),
         ("/account/delete", "Delete your Haldi account"),
         ("/membership", "Coupon code"),
     ):

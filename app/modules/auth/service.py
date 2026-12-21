@@ -25,7 +25,7 @@ def issue_session(db: Session, user: User) -> TokensOut:
     db.add(RefreshToken(user_id=user.id, token_hash=hash_token(refresh_token), expires_at=expires_at))
     db.commit()
     return TokensOut(
-        access_token=create_access_token(user.id, user.role),
+        access_token=create_access_token(user.id, user.role, user.must_change_password),
         refresh_token=refresh_token,
         refresh_token_expires_at=expires_at,
     )
@@ -128,6 +128,7 @@ def change_password(db: Session, user_id: int, current_password: str, new_passwo
         )
 
     user.password_hash = hash_password(new_password)
+    user.must_change_password = False
     revoke_all_for_user(db, user.id, "PASSWORD_CHANGED")
     log.success("AUTH", f"Password changed for {user.name} ({user.role}, user #{user.id}); other sessions ended")
     return issue_session(db, user)

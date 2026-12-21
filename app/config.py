@@ -16,8 +16,13 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = ""
     SITE_URL: str = "https://haldimatrimony.com"
     SUPPORT_EMAIL: str = "support@haldimatrimony.com"
-    # Shown on the privacy policy (India's DPDP Act asks for a named contact for complaints).
-    GRIEVANCE_OFFICER: str = "To be named before launch"
+    # Shown on the Contact, Privacy and Refund pages. Razorpay and the app stores check that a
+    # business name, address and phone are published; production refuses to start without them.
+    BUSINESS_NAME: str = ""
+    BUSINESS_ADDRESS: str = ""
+    SUPPORT_PHONE: str = ""
+    # India's DPDP Act asks for a named contact for privacy complaints.
+    GRIEVANCE_OFFICER: str = ""
 
     DATABASE_URL: str
     DATABASE_SSL_ROOT_CERT: str = ""
@@ -95,6 +100,10 @@ class Settings(BaseSettings):
             raise ValueError("PAYMENT_PROVIDER=fake is for development only")
         if not (self.RAZORPAY_KEY_ID and self.RAZORPAY_KEY_SECRET and self.RAZORPAY_WEBHOOK_SECRET):
             raise ValueError("RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET are required")
+        published = ("BUSINESS_NAME", "BUSINESS_ADDRESS", "SUPPORT_PHONE", "GRIEVANCE_OFFICER")
+        missing = [k for k in published if not getattr(self, k)]
+        if missing:
+            raise ValueError(f"{', '.join(missing)} must be set: they are published on the Contact page")
         return self
 
     @property

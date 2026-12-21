@@ -65,6 +65,10 @@ class User(Base):
     phone: Mapped[str] = mapped_column(String(15), nullable=False, unique=True)
     email: Mapped[str | None] = mapped_column(String(150), unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(100))
+    # An admin given a password by someone else (added, or reset) must choose their own first.
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     status: Mapped[str] = mapped_column(Enum("ACTIVE", "BLOCKED", name="status"), nullable=False, default="ACTIVE")
     created_by_id: Mapped[int | None] = mapped_column(Integer)
     referred_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

@@ -1,7 +1,8 @@
 # ruff: noqa: E501  (long lines are inside the embedded HTML and JavaScript)
 """Web pages the backend serves itself, so they work with nothing else deployed.
 
-- /legal/privacy and /legal/terms: linked from the app and the store listings.
+- /legal/privacy, /legal/terms, /legal/refunds and /contact: linked from the app, the store
+  listings and Razorpay's website check.
 - /account/delete: Google Play needs a web address where people can delete their account.
 - /membership: where a family enters the code from a printed coupon card and pays with Razorpay.
   App-store rules don't allow outside discount codes inside the app, so coupons are used here;
@@ -67,9 +68,14 @@ def _page(title: str, body: str, script: str = "") -> HTMLResponse:
 <body><header><div class="logo">H</div><b>Haldi Matrimony</b></header>
 <main>{body}</main>
 <footer><a href="/membership">Membership</a><a href="/legal/privacy">Privacy</a><a href="/legal/terms">Terms</a>
-<a href="/account/delete">Delete account</a></footer>
+<a href="/legal/refunds">Refunds</a><a href="/contact">Contact</a><a href="/account/delete">Delete account</a></footer>
 {f"<script>{script}</script>" if script else ""}</body></html>"""
     return HTMLResponse(page, headers=_HEADERS)
+
+
+def _setting(value: str) -> str:
+    """A business detail from settings; until the team fills it in, a visible placeholder."""
+    return html.escape(value) if value else "[to be added before launch]"
 
 
 def _legal(text: str) -> str:
@@ -78,7 +84,10 @@ def _legal(text: str) -> str:
         .replace("__UPDATED__", legal.UPDATED)
         .replace("__SITE__", html.escape(settings.SITE_URL.removeprefix("https://")))
         .replace("__EMAIL__", html.escape(settings.SUPPORT_EMAIL))
-        .replace("__OFFICER__", html.escape(settings.GRIEVANCE_OFFICER))
+        .replace("__BUSINESS__", _setting(settings.BUSINESS_NAME))
+        .replace("__ADDRESS__", _setting(settings.BUSINESS_ADDRESS).replace("\n", "<br>"))
+        .replace("__PHONE__", _setting(settings.SUPPORT_PHONE))
+        .replace("__OFFICER__", _setting(settings.GRIEVANCE_OFFICER))
     )
 
 
@@ -90,6 +99,16 @@ def privacy():
 @router.get("/legal/terms")
 def terms():
     return _page("Terms of use", f'<div class="card">{_legal(legal.TERMS)}</div>')
+
+
+@router.get("/legal/refunds")
+def refunds():
+    return _page("Refund and cancellation policy", f'<div class="card">{_legal(legal.REFUNDS)}</div>')
+
+
+@router.get("/contact")
+def contact():
+    return _page("Contact us", f'<div class="card">{_legal(legal.CONTACT)}</div>')
 
 
 # Shared browser code: calling the API and the phone + OTP login used by both forms.

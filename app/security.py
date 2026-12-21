@@ -24,7 +24,7 @@ def check_password(password: str, password_hash: str) -> bool:
 DUMMY_HASH = hash_password("not-a-real-password")
 
 
-def create_access_token(user_id: int, role: str) -> str:
+def create_access_token(user_id: int, role: str, must_change_password: bool = False) -> str:
     now = datetime.now(UTC)
     payload = {
         "typ": "access",
@@ -33,14 +33,19 @@ def create_access_token(user_id: int, role: str) -> str:
         "iat": now,
         "exp": now + timedelta(minutes=settings.ACCESS_TOKEN_MINUTES),
     }
+    # In the token rather than looked up, so choosing a password (which issues a new token)
+    # takes effect at once on every server.
+    if must_change_password:
+        payload["pwd"] = 1
     return jwt.encode(payload, settings.JWT_ACCESS_SECRET, algorithm="HS256")
 
 
-def read_access_token(token: str) -> tuple[int, str]:
+def read_access_token(token: str) -> tuple[int, str, bool]:
+    """Returns (user id, role, must change password)."""
     data = jwt.decode(token, settings.JWT_ACCESS_SECRET, algorithms=["HS256"])
     if data.get("typ", "access") != "access" or "sub" not in data or "role" not in data:
         raise jwt.InvalidTokenError("not an access token")
-    return int(data["sub"]), data["role"]
+    return int(data["sub"]), data["role"], bool(data.get("pwd"))
 
 
 def create_signup_token(phone: str) -> str:

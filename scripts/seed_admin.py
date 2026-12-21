@@ -32,7 +32,9 @@ def main() -> int:
             print(f"An account with phone {phone} already exists (role: {existing.role}). Nothing to do.")
             return 0
         admin = create_user(db, role="ADMIN", name=name, phone=phone, password=password)
-        print(f"Admin created: id {admin.id}, phone {admin.phone}. Change the password after first login.")
+        admin.must_change_password = True  # the password sits in .env, so it can't stay
+        db.commit()
+        print(f"Admin created: id {admin.id}, phone {admin.phone}. They choose their own password at first login.")
     return 0
 
 

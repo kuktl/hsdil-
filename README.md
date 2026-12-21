@@ -90,10 +90,16 @@ Recently viewed files are kept in the server's memory (`STORAGE_CACHE_MB`, defau
 
 ## Admin accounts
 
-1. `python -m scripts.seed_admin` creates the **first** admin from `SEED_ADMIN_NAME`, `SEED_ADMIN_PHONE` and `SEED_ADMIN_PASSWORD`. It runs once; the password is stored hashed in the database.
-2. In production, remove `SEED_ADMIN_PASSWORD` from the server's environment after that.
-3. Log in to the dashboard and change the password under **Admins & password**.
-4. Add other admins on the same page. Removing an admin logs them out within `ADMIN_RECHECK_SECONDS` (30 by default).
+Admin logins live in the database (passwords bcrypt-hashed), not in `.env`.
+
+1. **First admin, once:** `python -m scripts.seed_admin` creates it from `SEED_ADMIN_NAME`, `SEED_ADMIN_PHONE` and `SEED_ADMIN_PASSWORD`. It does nothing if that phone already has an account. Remove `SEED_ADMIN_PASSWORD` from `.env` afterwards.
+2. **Everyone else:** an admin adds them on the dashboard under **Admins & password → Add admin**, with a first password told privately.
+3. **First login:** anyone whose password was set by someone else (seeded, added or reset) sees only **Choose your own password** until they pick one; the API answers `403 PASSWORD_CHANGE_REQUIRED` to every admin request until then.
+4. **Forgotten password:** another admin uses **Reset password** on that admin's row. Their old password stops working, their sessions are ended, and they choose a new one at the next login.
+5. **Nobody can log in** (the only admin forgot): on a machine with the server's database settings, `python -m scripts.reset_admin_password <phone>` prints a temporary password and gives access back.
+6. **Removing someone:** **Remove access** logs them out within `ADMIN_RECHECK_SECONDS` (30 by default).
+
+**Handing over to the client:** add the client as an admin with their own mobile number, tell them the first password on a call, and let them choose their own at login. They then remove the developers' access (or keep one for support).
 
 ## Test data
 
@@ -115,7 +121,7 @@ app/
   integrations/      SMS, push, storage, Razorpay
   modules/           one package per feature (routes, schemas, service)
 alembic/             migrations
-scripts/             deploy, seed_admin, setup_storage, sample_profiles, cleanup_test_data, walkthrough
+scripts/             deploy, seed_admin, reset_admin_password, setup_storage, sample_profiles, cleanup_test_data, walkthrough
 tests/               end-to-end suites (run against a live server)
 ```
 
@@ -139,6 +145,7 @@ python -m tests.features
 python -m tests.marketplace
 python -m tests.account
 python -m tests.browse
+python -m tests.admins
 ```
 
 ## Performance

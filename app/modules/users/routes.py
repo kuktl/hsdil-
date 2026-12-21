@@ -27,11 +27,13 @@ from app.modules.users.schemas import (
     MeOut,
     PartnerBadge,
     ProfileOut,
+    ResetPasswordIn,
     StatusIn,
     UserOut,
     WalletOut,
 )
 from app.modules.users.service import create_user, get_user
+from app.security import hash_password
 from app.utils import Page, pagination
 
 router = APIRouter(tags=["Account"])
@@ -192,7 +194,7 @@ def list_admins(_: CurrentUser = Depends(require_role("ADMIN")), db: Session = D
     "",
     status_code=201,
     response_model=UserOut,
-    summary="Add an admin (they log in with this phone and password, then change the password)",
+    summary="Add an admin (they log in with this phone and password, then must choose their own)",
     responses={409: {"description": "That phone number already has an account"}},
 )
 def create_admin(
@@ -207,6 +209,8 @@ def create_admin(
         password=data.password,
         created_by_id=admin.id,
     )
+    user.must_change_password = True
+    db.commit()
     log.success("USERS", f"Admin #{admin.id} added admin {user.name} (user #{user.id}, phone {mask_phone(user.phone)})")
     return UserOut(user=PublicUser.model_validate(user))
 
@@ -232,5 +236,29 @@ def set_admin_status(
         revoke_all_for_user(db, id, "BLOCKED")
     action = "removed the access of" if data.status == "BLOCKED" else "restored the access of"
     log.info("USERS", f"Admin #{admin.id} {action} admin {target.name} (user #{id})")
+    db.refresh(target)
+    return UserOut(user=PublicUser.model_validate(target))
+
+
+@admins_router.post(
+    "/{id}/password",
+    response_model=UserOut,
+    summary="Give another admin a temporary password (for a forgotten password)",
+    description="Logs them out everywhere. They log in with the temporary password and must choose their own.",
+    responses={400: {"description": "Use Change password for your own password"}},
+)
+def reset_admin_password(
+    id: int, data: ResetPasswordIn, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)
+):
+    if id == admin.id:
+        raise bad_request("Use Change my password for your own password")
+    target = db.get(User, id)
+    if target is None or target.role != "ADMIN" or target.deleted_at is not None:
+        raise not_found("Admin not found")
+    target.password_hash = hash_password(data.password)
+    target.must_change_password = True
+    revoke_all_for_user(db, id, "PASSWORD_RESET")
+    db.commit()
+    log.info("USERS", f"Admin #{admin.id} gave admin {target.name} (user #{id}) a temporary password")
     db.refresh(target)
     return UserOut(user=PublicUser.model_validate(target))

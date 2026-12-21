@@ -90,6 +90,7 @@ class PublicUser(CamelModel):
     phone: str
     email: str | None
     status: str
+    must_change_password: bool = False
     created_at: datetime
 
 

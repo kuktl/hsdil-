@@ -83,6 +83,12 @@ class MediatorList(CamelModel):
     total: int
 
 
+class ResetPasswordIn(CamelModel):
+    password: Password
+
+    model_config = {"json_schema_extra": {"example": {"password": "Temporary2026"}}}
+
+
 class StatusIn(CamelModel):
     status: Literal["ACTIVE", "BLOCKED"]
 

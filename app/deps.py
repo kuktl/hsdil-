@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
 from app.database import SessionLocal
-from app.errors import forbidden, unauthorized
+from app.errors import forbidden, password_change_required, unauthorized
 from app.models import User
 from app.security import read_access_token
 
@@ -18,6 +18,7 @@ _bearer = HTTPBearer(auto_error=False, description="The accessToken returned by 
 class CurrentUser:
     id: int
     role: str
+    must_change_password: bool = False
 
 
 def require_auth(
@@ -28,11 +29,11 @@ def require_auth(
         request.state.log_hint = "Send the accessToken in the Authorization header (Bearer)."
         raise unauthorized("Missing access token")
     try:
-        user_id, role = read_access_token(creds.credentials)
+        user_id, role, must_change = read_access_token(creds.credentials)
     except jwt.PyJWTError:
         request.state.log_hint = "The access token is expired or invalid; refresh it or log in again."
         raise unauthorized("Access token expired or invalid") from None
-    user = CurrentUser(id=user_id, role=role)
+    user = CurrentUser(id=user_id, role=role, must_change_password=must_change)
     request.state.user = user
     return user
 
@@ -64,9 +65,13 @@ def require_role(*roles: str):
         if user.role not in roles:
             request.state.log_hint = f"Requires {' or '.join(roles)}; caller is {user.role} #{user.id}."
             raise forbidden()
-        if user.role == "ADMIN" and not _admin_is_active(user.id):
-            request.state.log_hint = f"Admin #{user.id} was removed or blocked."
-            raise unauthorized("This admin account no longer has access")
+        if user.role == "ADMIN":
+            if not _admin_is_active(user.id):
+                request.state.log_hint = f"Admin #{user.id} was removed or blocked."
+                raise unauthorized("This admin account no longer has access")
+            if user.must_change_password:
+                request.state.log_hint = f"Admin #{user.id} has a temporary password; they must choose their own."
+                raise password_change_required()
         return user
 
     return checker
