@@ -63,7 +63,7 @@ TAGS = [
     {"name": "Notifications", "description": "In-app notifications and push devices"},
     {"name": "Website leads", "description": "Landing website forms"},
     {"name": "Admin: Mediators", "description": "Mediator accounts"},
-    {"name": "Admin: Profiles", "description": "Profile review and direct upload"},
+    {"name": "Admin: Profiles", "description": "Profiles: hide, restore and direct upload"},
     {"name": "Admin: Coupons", "description": "Printed coupon batches for mediators (and old scratch cards)"},
     {"name": "Admin: Wallets", "description": "Company wallet, mediator wallets, payments"},
     {"name": "Admin: Website leads", "description": "Lead follow-up"},

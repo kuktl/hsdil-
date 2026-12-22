@@ -9,7 +9,7 @@ from app.integrations import storage
 from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
 from app.modules.matching.service import tags
-from app.modules.notifications.service import notify, notify_admins, notify_new_match
+from app.modules.notifications.service import notify, notify_new_match
 
 # What the app's six steps ask for before a profile can be submitted.
 REQUIRED = [
@@ -35,11 +35,11 @@ FIELDS = [
     "sub_caste", "gothram", "employed_at", "annual_income", "current_address", "father_name", "mother_name",
     "siblings_count", "siblings_details", "family_address", "preference_1", "preference_2", "profile_for",
     "diet", "about", "family_type", "family_values", "contact_person", "education_field", "college", "dosham",
-    "hide_income", "horoscope_private", "blur_photos", "pref_age_min", "pref_age_max", "pref_height_min_cm",
+    "horoscope_private", "pref_age_min", "pref_age_max", "pref_height_min_cm",
     "pref_height_max_cm", "pref_communities", "pref_locations", "pref_education", "pref_marital_status",
     "country", "job_sector",
 ]  # fmt: skip
-SWITCHES = ("hide_income", "horoscope_private", "blur_photos")
+SWITCHES = ("horoscope_private",)
 MAX_PHOTOS = 6
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
@@ -156,10 +156,21 @@ def summary(db: Session, user_id: int) -> dict | None:
     }
 
 
-def _back_to_review(p: CustomerProfile, why: str) -> None:
-    if p.status == "APPROVED":
-        p.status, p.submitted_at = "SUBMITTED", utcnow()
-        log.info("PROFILES", f"Profile {p.profile_code} changed by its owner ({why}): back to Admin for review")
+def _go_live(db: Session, p: CustomerProfile, approver_id: int | None) -> None:
+    """Shows the profile to members. The first time, members following its categories get an alert."""
+    first_time = p.approved_at is None
+    p.status, p.status_note = "APPROVED", None
+    p.approved_at, p.approved_by_id = utcnow(), approver_id
+    if first_time and p.gender:
+        who = "bride" if p.gender == "FEMALE" else "groom"
+        notify_new_match(
+            db,
+            p.id,
+            p.gender,
+            tags(p),
+            f"New {who} in your alerts",
+            f"{p.name}, {p.profession or 'just joined'}{', ' + p.city if p.city else ''}. Open Haldi to see them.",
+        )
 
 
 def update_profile(db: Session, p: CustomerProfile, changes: dict, by_admin: bool) -> dict:
@@ -169,8 +180,6 @@ def update_profile(db: Session, p: CustomerProfile, changes: dict, by_admin: boo
         return profile_dict(db, p)
     for field, value in changes.items():
         setattr(p, field, bool(value) if field in SWITCHES else value)
-    if not by_admin:
-        _back_to_review(p, "details edited")
     db.commit()
     log.info(
         "PROFILES",
@@ -188,22 +197,21 @@ def accept_terms(db: Session, p: CustomerProfile, version: str) -> dict:
 
 
 def submit(db: Session, p: CustomerProfile) -> dict:
-    if p.status == "SUBMITTED":
+    """A complete profile goes live straight away (no Admin review). Admin can still hide it later."""
+    if p.status == "APPROVED":
         return profile_dict(db, p)
-    if p.status in ("APPROVED", "HIDDEN"):
-        raise conflict(f"This profile is {p.status.lower()}; there's nothing to submit")
+    if p.status == "HIDDEN":
+        raise conflict("Haldi has hidden this profile. Contact support for details.")
     missing = missing_fields(p, len(_photos(db, p.id)), needs_terms=True)
     if missing:
         raise bad_request(
             f"Fill in {len(missing)} more item{'s' if len(missing) > 1 else ''} before submitting",
             [{"field": f, "message": "Required"} for f in missing],
         )
-    p.status, p.status_note, p.submitted_at = "SUBMITTED", None, utcnow()
-    notify_admins(
-        db, "PROFILE_SUBMITTED", "Profile waiting for review", f"{p.name} ({p.profile_code}) submitted their profile."
-    )
+    p.submitted_at = utcnow()
+    _go_live(db, p, approver_id=None)
     db.commit()
-    log.success("PROFILES", f"Profile {p.profile_code} ({p.name}) submitted: waiting for Admin review")
+    log.success("PROFILES", f"Profile {p.profile_code} ({p.name}) submitted and live")
     return profile_dict(db, p)
 
 
@@ -233,29 +241,18 @@ def set_status(db: Session, admin_id: int, p: CustomerProfile, status: str, note
     if status == "APPROVED" and p.source == "APP":
         missing = missing_fields(p, len(_photos(db, p.id)), needs_terms=True)
         if missing:
-            raise conflict(f"Can't approve: {len(missing)} required item(s) are empty ({', '.join(missing[:5])})")
-    first_approval = status == "APPROVED" and p.approved_at is None
-    p.status, p.status_note = status, (note.strip() if note else None)
+            raise conflict(f"Can't make it live: {len(missing)} required item(s) are empty ({', '.join(missing[:5])})")
     if status == "APPROVED":
-        p.approved_at, p.approved_by_id = utcnow(), admin_id
+        _go_live(db, p, approver_id=admin_id)
+    else:
+        p.status, p.status_note = status, (note.strip() if note else None)
     if p.user_id is not None:
         messages = {
-            "APPROVED": ("Your profile is approved", "Your Haldi Matrimony profile is now live."),
+            "APPROVED": ("Your profile is live", "Your Haldi Matrimony profile is shown to members again."),
             "REJECTED": ("Your profile needs changes", p.status_note or "Please check your profile and submit again."),
             "HIDDEN": ("Your profile is hidden", p.status_note or "Contact Haldi Matrimony support for details."),
         }
         notify(db, p.user_id, f"PROFILE_{status}", *messages[status])
-    if first_approval and p.gender:
-        # "Get alerts": members following one of this profile's categories hear about it.
-        who = "bride" if p.gender == "FEMALE" else "groom"
-        notify_new_match(
-            db,
-            p.id,
-            p.gender,
-            tags(p),
-            f"New {who} in your alerts",
-            f"{p.name}, {p.profession or 'just joined'}{', ' + p.city if p.city else ''}. Open Haldi to see them.",
-        )
     db.commit()
     log.success(
         "PROFILES",
@@ -337,7 +334,7 @@ def _image_type(data: bytes) -> tuple[str, str] | None:
     return None
 
 
-def add_photo(db: Session, p: CustomerProfile, data: bytes, by_admin: bool) -> dict:
+def add_photo(db: Session, p: CustomerProfile, data: bytes) -> dict:
     count = db.scalar(select(func.count()).select_from(ProfilePhoto).where(ProfilePhoto.profile_id == p.id)) or 0
     if count >= MAX_PHOTOS:
         raise conflict(f"A profile can have at most {MAX_PHOTOS} photos. Delete one first.")
@@ -358,8 +355,6 @@ def add_photo(db: Session, p: CustomerProfile, data: bytes, by_admin: bool) -> d
                 profile_id=p.id, storage_key=key, content_type=content_type, size_bytes=len(data), position=count + 1
             )
         )
-        if not by_admin:
-            _back_to_review(p, "photo added")
         db.commit()
     except Exception:
         db.rollback()

@@ -50,7 +50,7 @@ India's Digital Personal Data Protection Act, 2023.</p>
 <h2>Who can see your profile</h2>
 <p>Approved profiles are visible to other logged-in members. Your phone number is shown only to
 members with a paid plan who choose to view it, within their plan's limit. You can block any profile
-so it no longer sees yours. Haldi staff can see profiles to review them and to help with support.</p>
+so it no longer sees yours. Haldi staff can see profiles to remove fake or abusive ones and to help with support.</p>
 
 <h2>Who we share data with</h2>
 <ul>

@@ -17,7 +17,7 @@ Related repos: mobile app [kuktl/haldi-mobile](https://github.com/kuktl/haldi-mo
 ## Features
 
 - **Auth:** OTP sign-up and login, password login for admins, rotating refresh tokens with reuse detection, rate limits.
-- **Profiles:** six-step matrimony profile, photos, horoscope, admin review (approve, reject with a note, hide).
+- **Profiles:** six-step matrimony profile, photos, horoscope. A submitted profile goes live at once; admin can ask for changes (with a note), hide or restore it.
 - **Browsing (members only):** home categories, matches, search with filters, horoscope matching, interests, shortlist, block and report, who viewed me. Customers only see the other side: grooms see brides, brides see grooms.
 - **Memberships:** plans, checkout (Razorpay or a test provider), printed coupon codes, invoices.
 - **Mediators:** ID check, coupon cards, sales, earnings and payouts.

@@ -82,9 +82,7 @@ def render(db: Session, membership_id: int, user_id: int | None) -> str:
     paid = pay.paid_at or m.created_at
     taxable = m.price - m.discount
     period = (
-        "Lifetime (never expires)"
-        if plan.months == 0
-        else f"{plan.months} months · {m.starts_at:%d %b %Y} to {m.ends_at:%d %b %Y}"
+        f"{plan.months} months · {m.starts_at:%d %b %Y} to {m.ends_at:%d %b %Y}"
         if m.starts_at and m.ends_at
         else f"{plan.months} months"
     )

@@ -22,8 +22,6 @@ from app.modules.notifications.service import notify
 from app.modules.payments import core
 
 GST_RATE = Decimal("0.18")
-# A plan with months = 0 never expires (Platinum). Stored as an end date far in the future.
-LIFETIME_YEARS = 100
 
 
 def rupees(v: Decimal) -> Decimal:
@@ -62,8 +60,7 @@ def plan_dict(p: MembershipPlan) -> dict:
         "name": p.name,
         "months": p.months,
         "price": p.price,
-        "per_month": rupees(p.price / p.months) if p.months else p.price,
-        "lifetime": not p.months,
+        "per_month": rupees(p.price / p.months),
         "interest_limit": p.interest_limit,
         "contact_limit": p.contact_limit,
         "horoscope_limit": p.horoscope_limit,
@@ -128,9 +125,6 @@ def bill(plan: MembershipPlan, discount: Decimal) -> dict:
 
 def quote(db: Session, user_id: int, plan_code: str, coupon_code: str | None) -> dict:
     plan = plan_by_code(db, plan_code)
-    current = active_membership(db, user_id)
-    if current is not None and not current[1].months:
-        raise conflict(f"You already have {current[1].name}, which never expires")
     coupon_info = None
     discount = Decimal("0.00")
     if coupon_code:
@@ -179,17 +173,14 @@ def _activate(db: Session, payment: Payment) -> None:
         carry = max(old.ends_at - now, timedelta(0))
         old.status = "REPLACED"
     m.status, m.starts_at = "ACTIVE", now
-    if plan.months:
-        m.ends_at = _add_months(now, plan.months) + carry
-    else:
-        m.ends_at = now.replace(year=now.year + LIFETIME_YEARS)
+    m.ends_at = _add_months(now, plan.months) + carry
     user = db.get(User, m.user_id)
     notify(
         db,
         m.user_id,
         "MEMBERSHIP_ACTIVE",
         f"Welcome to {plan.name}",
-        ("Your plan never expires." if not plan.months else f"Valid till {m.ends_at:%d %b %Y}.")
+        f"Valid till {m.ends_at:%d %b %Y}."
         + (f" {plan.contact_limit} contact numbers included." if plan.contact_limit else ""),
     )
     if m.coupon_id:
@@ -313,7 +304,6 @@ def my_membership(db: Session, user_id: int) -> dict:
             "starts_at": m.starts_at,
             "ends_at": m.ends_at,
             "days_left": max((m.ends_at - utcnow()).days, 0),
-            "lifetime": not plan.months,
             **usage(db, m),
         }
     else:

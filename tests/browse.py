@@ -89,9 +89,8 @@ def live_profile(token: str, admin: str, fields: dict) -> int:
     req("POST", "/me/profile/accept-terms", token, json={"version": "2026-11"})
     s, d = req("POST", "/me/profile/submit", token)
     assert s == 200, d
+    assert d["profile"]["status"] == "APPROVED", d  # live at once, no review
     pid = d["profile"]["id"]
-    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
-    assert s == 200, d
     return pid
 
 

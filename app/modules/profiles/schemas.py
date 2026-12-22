@@ -33,7 +33,7 @@ Text300, Text500, Text1000 = _text(300), _text(500), _text(1000)
 Gender = Literal["MALE", "FEMALE"]
 MaritalStatus = Literal["NEVER_MARRIED", "DIVORCED", "WIDOWED", "AWAITING_DIVORCE"]
 Religion = Literal["HINDU", "CHRISTIAN", "OTHERS"]
-ProfileStatus = Literal["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "HIDDEN"]
+ProfileStatus = Literal["DRAFT", "APPROVED", "REJECTED", "HIDDEN"]
 ProfileFor = Literal["SELF", "SON", "DAUGHTER", "BROTHER", "SISTER", "RELATIVE"]
 Diet = Literal["VEGETARIAN", "EGGETARIAN", "NON_VEGETARIAN"]
 FamilyType = Literal["NUCLEAR", "JOINT"]
@@ -90,9 +90,7 @@ class ProfileFields(CamelModel):
     education_field: EducationField | None = None
     college: Text150 | None = None
     dosham: Dosham | None = None
-    hide_income: bool | None = Field(None, description="Hide income from people without a membership")
     horoscope_private: bool | None = Field(None, description="Horoscope only for families I accepted")
-    blur_photos: bool | None = Field(None, description="Blur my photos for people without a membership")
     pref_age_min: int | None = Field(None, ge=18, le=80)
     pref_age_max: int | None = Field(None, ge=18, le=80)
     pref_height_min_cm: int | None = Field(None, ge=120, le=230)

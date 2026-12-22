@@ -44,7 +44,6 @@ class MatchCard(CamelModel):
     preferences_met: int
     preferences_checked: int
     photo_url: str | None
-    photo_blurred: bool
     shortlisted: bool
     interest_sent: InterestStatus | None
     interest_received: InterestStatus | None
@@ -91,7 +90,6 @@ class ProfileView(MatchCard):
     college: str | None
     employed_at: str | None
     annual_income: str | None
-    income_hidden: bool
     father_occupation: str | None
     mother_occupation: str | None
     siblings: str | None

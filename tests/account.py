@@ -172,7 +172,7 @@ def main() -> int:
     print("  -- Mediator: deleting voids cards still in hand --")
     med_b, med_b_id, cards_b = mediator_with_cards(admin, "Leaving Mediator", 2)
     sold, unsold = cards_b
-    sale = {"name": "Family Two", "phone": "9848011122", "price": 500, "via": "WHATSAPP"}
+    sale = {"name": "Family Two", "phone": "9848011122", "price": 150, "via": "WHATSAPP"}
     s, d = req("POST", f"/partner/coupons/{sold['id']}/sell", med_b, json=sale)
     check("one card given to a family", s == 200, d)
     s, d = req("DELETE", "/me", med_b)
@@ -181,7 +181,7 @@ def main() -> int:
     s, d = req("POST", "/me/membership/quote", fam2, json={"planCode": "GOLD", "couponCode": unsold["code"]})
     check("a card still in the mediator's hand no longer works", s == 400, d)
     s, d = req("POST", "/me/membership/quote", fam2, json={"planCode": "GOLD", "couponCode": sold["code"]})
-    check("a card already given to a family still works", s == 200 and d["discount"] == "1500.00", d)
+    check("a card already given to a family still works", s == 200 and d["discount"] == "200.00", d)
     with SessionLocal() as db:
         unsold_row = db.get(PartnerCoupon, unsold["id"])
     check("...the unused card is expired, not removed", unsold_row is not None and unsold_row.status == "AVAILABLE")
@@ -247,7 +247,7 @@ def main() -> int:
     print("  -- Website membership with a printed coupon --")
     fam3 = login(phone(), "CUSTOMER", "Web Family")["accessToken"]
     s, co = req("POST", "/me/membership/checkout", fam3, json={"planCode": "GOLD", "couponCode": cards_a[1]["code"]})
-    check("checkout with the card's code: ₹1,769", s == 201 and co["order"]["amount"] == "1769.00", co)
+    check("checkout with the card's code: ₹943", s == 201 and co["order"]["amount"] == "943.00", co)
     pid = co["order"]["paymentId"]
     s, link = req("POST", f"/payments/{pid}/checkout-link", fam3, json={"returnUrl": BASE + "/membership?done=1"})
     check("payment link that returns to the website", s == 200 and "/checkout?t=" in link.get("url", ""), link)

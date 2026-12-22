@@ -66,7 +66,6 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
             _scalar(select(func.count()).where(User.role == "CUSTOMER")).label("customers"),
             _scalar(select(func.count()).where(User.role == "MEDIATOR")).label("mediators"),
             _scalar(select(func.count()).where(CustomerProfile.status == "APPROVED")).label("live_profiles"),
-            _scalar(select(func.count()).where(CustomerProfile.status == "SUBMITTED")).label("profiles_waiting"),
             _scalar(select(func.count()).where(Membership.status == "ACTIVE", Membership.ends_at > now)).label(
                 "active_members"
             ),
@@ -116,7 +115,6 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
             "customers": row.customers,
             "mediators": row.mediators,
             "liveProfiles": row.live_profiles,
-            "profilesWaiting": row.profiles_waiting,
             "kycWaiting": row.kyc_waiting,
             "newLeads": row.new_leads,
         },

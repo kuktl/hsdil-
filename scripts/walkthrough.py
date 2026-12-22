@@ -352,14 +352,7 @@ def part_two(admin: str, ravi: str, anita: str, anita_phone: str) -> None:
     print(f"  {green(f'← Server answers: {r.status_code}')}")
     send("POST", "/me/profile/accept-terms", {"version": "2026-11"}, anita)
     s, d = send("POST", "/me/profile/submit", token=anita)
-    result(f"Status: {bold(d['profile']['status'])}. Waiting for Haldi to review it.")
-    pause()
-
-    step("ADMIN", "Admin reviews and approves Anita's profile", "Admin dashboard → Profiles → Waiting for review")
-    s, d = send("GET", f"/admin/profiles?status=SUBMITTED&q={anita_phone}", token=admin)
-    pid = d["data"][0]["id"]
-    s, d = send("POST", f"/admin/profiles/{pid}/status", {"status": "APPROVED"}, admin)
-    result(f"Profile {bold(d['profile']['profileCode'])} is {bold('APPROVED')}. Anita gets a notification.")
+    result(f"Profile {bold(d['profile']['profileCode'])} is {bold(d['profile']['status'])}: live at once, no review.")
     pause()
 
     step("MEDIATOR", "Ravi tops up his wallet online (Razorpay)", "Mediator app → Wallet → Add money → UPI")
@@ -386,7 +379,7 @@ def part_two(admin: str, ravi: str, anita: str, anita_phone: str) -> None:
     step("ADMIN", "Admin's dashboard and reports", "Admin dashboard → Home, Reports")
     s, d = send("GET", "/admin/reports/overview", token=admin)
     explain(f"""People: {d['users']['customers']} customers, {d['users']['mediators']} mediators
-      Profiles: {d['profiles']['APPROVED']} approved, {d['profiles']['SUBMITTED']} waiting for review
+      Profiles: {d['profiles']['APPROVED']} live, {d['profiles']['HIDDEN']} hidden
       Cards: {d['cards']['claimed']} claimed, {d['cards']['assigned']} with mediators
       Revenue from claims: ₹{d['money']['revenueFromClaims']}   Online top-ups: ₹{d['money']['onlineTopupsAmount']}
       Website leads: {d['leads']['NEW']} new

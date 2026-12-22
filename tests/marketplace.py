@@ -54,6 +54,20 @@ def phone() -> str:
     return random.choice("6789") + str(random.randint(100000000, 999999999))
 
 
+def _add_bonus(mediator_id: int, amount: int) -> None:
+    """Credits a redemption bonus directly: stands in for more families using the mediator's cards."""
+    from app.database import engine
+
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO partner_ledger (mediator_id, kind, amount, reference, title, detail, created_at)"
+                " VALUES (:m, 'BONUS', :a, :r, 'Redemption bonus (test)', 'test', now())"
+            ),
+            {"m": mediator_id, "a": amount, "r": f"test-bonus:{mediator_id}:{random.randint(0, 10**9)}"},
+        )
+
+
 def sign_up(number: str, role: str, name: str, referral: str | None = None) -> tuple[str, int]:
     s, sent = req("POST", "/auth/otp/send", json={"phone": number})
     s, v = req("POST", "/auth/otp/verify", json={"phone": number, "code": sent["devCode"]})
@@ -86,11 +100,8 @@ def live_profile(token: str, admin: str, fields: dict) -> int:
     req("POST", "/me/profile/photos", token, files={"file": ("a.png", PNG, "image/png")})
     req("POST", "/me/profile/accept-terms", token, json={"version": "2026-11"})
     s, d = req("POST", "/me/profile/submit", token)
-    assert s == 200, d
-    pid = d["profile"]["id"]
-    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
-    assert s == 200, d
-    return pid
+    assert s == 200 and d["profile"]["status"] == "APPROVED", d  # live at once, no review
+    return d["profile"]["id"]
 
 
 def cleanup() -> None:
@@ -253,18 +264,18 @@ def main() -> int:
     print("  -- Selling --")
     s, nxt = req("GET", "/partner/coupons/next?tier=GOLD", med)
     code = nxt["coupon"]
-    sale = {"name": "Padma Velpula", "phone": "9948255310", "price": 1600, "via": "WHATSAPP"}
+    sale = {"name": "Padma Velpula", "phone": "9948255310", "price": 300, "via": "WHATSAPP"}
     s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json=sale)
     check("can't charge more than the coupon value", s == 400 and d["error"]["details"][0]["field"] == "price", d)
-    s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json={**sale, "price": 1000})
+    s, d = req("POST", f"/partner/coupons/{code['id']}/sell", med, json={**sale, "price": 150})
     check(
-        "sold for ₹1,000 (all of it is the mediator's)",
-        s == 200 and d["status"] == "SOLD" and d["profit"] == "1000.00",
+        "sold for ₹150 (all of it is the mediator's)",
+        s == 200 and d["status"] == "SOLD" and d["profit"] == "150.00",
         d,
     )
     s, other = req("GET", "/partner/coupons/next?tier=GOLD", med)
     oid = other["coupon"]["id"]
-    req("POST", f"/partner/coupons/{oid}/sell", med, json={**sale, "name": "Anusha P", "price": 1200})
+    req("POST", f"/partner/coupons/{oid}/sell", med, json={**sale, "name": "Anusha P", "price": 180})
     s, d = req("POST", f"/partner/coupons/{oid}/cancel-sale", med)
     check("cancel a sale: back to available", s == 200 and d["status"] == "AVAILABLE", d)
     s, d = req("GET", "/partner/families", med)
@@ -276,28 +287,28 @@ def main() -> int:
     bride, bride_id = sign_up(phone(), "CUSTOMER", "Sravya Reddy")
     s, d = req("GET", "/membership/plans", groom)
     check(
-        "three plans: Gold 3 months ₹2,999, Silver 6 months ₹6,999, Platinum for life ₹11,000",
-        [(p["code"], p["months"], p["price"], p["lifetime"]) for p in d["data"]]
-        == [("GOLD", 3, "2999.00", False), ("SILVER", 6, "6999.00", False), ("PLATINUM", 0, "11000.00", True)],
+        "three plans: Gold 3 months ₹999, Silver 6 months ₹2,999, Platinum 1 year ₹3,999",
+        [(p["code"], p["months"], p["price"]) for p in d["data"]]
+        == [("GOLD", 3, "999.00"), ("SILVER", 6, "2999.00"), ("PLATINUM", 12, "3999.00")],
         d,
     )
     s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": "HALDI-XX-0000"})
     check("a wrong code is explained", s == 400 and "isn't valid" in d["error"]["message"], d)
     s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "SILVER", "couponCode": code["code"]})
-    check("a Gold coupon also works on the bigger Silver plan", s == 200 and d["discount"] == "1500.00", d)
+    check("a Gold coupon also works on the bigger Silver plan", s == 200 and d["discount"] == "200.00", d)
     s, q = req("POST", "/me/membership/quote", groom, json={"planCode": "GOLD", "couponCode": code["code"].lower()})
     check(
-        "Gold with coupon: 2,999 − 1,500 + 270 GST = 1,769",
+        "Gold with coupon: 999 − 200 + 144 GST = 943",
         s == 200
-        and q["total"] == "1769.00"
-        and q["gst"] == "270.00"
+        and q["total"] == "943.00"
+        and q["gst"] == "144.00"
         and q["coupon"]["mediatorName"] == "Ramakrishna Kandula",
         q,
     )
     s, co = req(
         "POST", "/me/membership/checkout", groom, json={"planCode": "GOLD", "couponCode": code["code"], "method": "UPI"}
     )
-    check("checkout creates the order", s == 201 and co["order"]["amount"] == "1769.00", co)
+    check("checkout creates the order", s == 201 and co["order"]["amount"] == "943.00", co)
     s, d = req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", groom)
     s, o = req("GET", f"/me/membership/orders/{co['membershipId']}", groom)
     check("paid: membership active with a transaction id", o["status"] == "ACTIVE" and o["transactionId"], o)
@@ -306,7 +317,7 @@ def main() -> int:
         "my membership: Gold, coupon listed",
         mine["active"]["plan"]["code"] == "GOLD"
         and mine["coupons"][0]["code"] == code["code"]
-        and mine["coupons"][0]["saved"] == "1500.00",
+        and mine["coupons"][0]["saved"] == "200.00",
         mine,
     )
     s, me = req("GET", "/me", groom)
@@ -317,13 +328,13 @@ def main() -> int:
     print("  -- Mediator bonus, earnings, payouts --")
     s, dash = req("GET", "/partner/dashboard", med)
     check(
-        "dashboard: ₹1,000 sale + ₹900 bonus this month, ₹900 withdrawable",
-        dash["earnedThisMonth"] == "1900.00" and dash["withdrawable"] == "900.00" and dash["redeemed"] == 1,
+        "dashboard: ₹150 sale + ₹100 bonus this month, ₹100 withdrawable",
+        dash["earnedThisMonth"] == "250.00" and dash["withdrawable"] == "100.00" and dash["redeemed"] == 1,
         dash,
     )
     check("recent activity starts with the bonus", dash["recent"][0]["kind"] == "BONUS", dash["recent"][:1])
     s, e = req("GET", "/partner/earnings", med)
-    check("earnings by month", e["total"] == "1900.00" and e["months"][-1]["amount"] == "1900.00", e)
+    check("earnings by month", e["total"] == "250.00" and e["months"][-1]["amount"] == "250.00", e)
     s, d = req("POST", "/partner/payouts", med)
     check("payout needs a bank account", s == 400 and "bank" in d["error"]["message"], d)
     s, d = req(
@@ -333,13 +344,16 @@ def main() -> int:
         json={"holder": "Ramakrishna K", "bankName": "SBI", "ifsc": "sbin0004821", "accountNumber": "30214567821"},
     )
     check("bank saved and masked", s == 200 and d["bank"]["label"] == "SBI ••••7821", d)
+    s, d = req("POST", "/partner/payouts", med)
+    check("₹100 is below the ₹500 minimum payout", s == 400 and "500" in d["error"]["message"], d)
+    _add_bonus(med_id, 400)  # as if four more families had used Gold cards
     s, po = req("POST", "/partner/payouts", med)
-    check("payout of ₹900 requested", s == 201 and po["amount"] == "900.00" and po["status"] == "REQUESTED", po)
+    check("payout of ₹500 requested", s == 201 and po["amount"] == "500.00" and po["status"] == "REQUESTED", po)
     s, d = req("POST", "/partner/payouts", med)
     check("nothing left to withdraw", s == 400, d)
     s, d = req("POST", f"/admin/payouts/{po['id']}", admin, json={"status": "FAILED", "reason": "Account closed"})
     s, e = req("GET", "/partner/earnings", med)
-    check("failed payout returns the money", e["withdrawable"] == "900.00" and e["lastPayout"]["status"] == "FAILED", e)
+    check("failed payout returns the money", e["withdrawable"] == "500.00" and e["lastPayout"]["status"] == "FAILED", e)
     s, po2 = req("POST", "/partner/payouts", med)
     s, d = req("POST", f"/admin/payouts/{po2['id']}", admin, json={"status": "PAID", "utr": "UTR123"})
     check("Admin marks it paid", s == 200 and d["status"] == "PAID", d)
@@ -410,12 +424,10 @@ def main() -> int:
     req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", bride)
     s, mine = req("GET", "/me/membership", bride)
     check(
-        "Platinum never expires",
-        mine["active"]["lifetime"] and mine["active"]["endsAt"][:4] >= "2120",
+        "Platinum lasts 1 year",
+        mine["active"]["plan"]["months"] == 12 and 364 <= mine["active"]["daysLeft"] <= 366,
         mine.get("active"),
     )
-    s, d = req("POST", "/me/membership/quote", bride, json={"planCode": "GOLD"})
-    check("...so there's nothing more to buy", s == 409, d)
     s, d = req("POST", f"/matches/{bp}/interest", groom)
     check("groom sends an interest", s == 200 and d["status"] == "PENDING", d)
     s, d = req("GET", "/interests?box=received", bride)
@@ -500,7 +512,7 @@ def main() -> int:
     row = next((r for r in d["data"] if r["id"] == med_id), {})
     check(
         "mediator figures",
-        row.get("codesIssued") == 25 and row.get("redeemed") == 1 and row.get("paidOut") == "900.00",
+        row.get("codesIssued") == 25 and row.get("redeemed") == 1 and row.get("paidOut") == "500.00",
         row,
     )
     s, d = req("GET", f"/admin/partner-coupons?mediatorId={med_id}&status=REDEEMED", admin)

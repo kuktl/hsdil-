@@ -19,8 +19,7 @@ Method = Literal["UPI", "CARD", "NETBANKING"]
 class PlanOut(CamelModel):
     code: str
     name: str
-    months: int = Field(description="0 = never expires")
-    lifetime: bool
+    months: int
     price: Decimal
     per_month: Decimal
     interest_limit: int | None = Field(description="null = unlimited")
@@ -106,7 +105,6 @@ class ActiveMembership(CamelModel):
     starts_at: datetime
     ends_at: datetime
     days_left: int
-    lifetime: bool
     interests_used: int
     contacts_used: int
 

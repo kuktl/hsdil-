@@ -1,4 +1,4 @@
-"""End-to-end profile checks: drafting, validation, photos, terms, review, direct upload, linking.
+"""End-to-end profile checks: drafting, validation, photos, terms, going live, hiding, direct upload, linking.
 
 Requires a running server:  python -m tests.profiles
 """
@@ -171,46 +171,53 @@ def main() -> int:
     s, d = req("POST", "/me/profile/accept-terms", cust, json={"version": "2026-11"})
     check("Terms accepted: now the profile is complete", s == 200 and d["profile"]["isComplete"], d)
     s, d = req("POST", "/me/profile/submit", cust)
-    check("submitted: waiting for Admin", s == 200 and d["profile"]["status"] == "SUBMITTED", d)
+    check(
+        "submitted: live at once, no Admin review",
+        s == 200 and d["profile"]["status"] == "APPROVED" and d["profile"]["approvedAt"],
+        d,
+    )
     s, d = req("POST", "/me/profile/submit", cust)
-    check("pressing submit twice is safe", s == 200 and d["profile"]["status"] == "SUBMITTED", d)
+    check("pressing submit twice is safe", s == 200 and d["profile"]["status"] == "APPROVED", d)
     pid = d["profile"]["id"]
 
-    # Admin review
-    s, d = req("GET", "/admin/profiles", admin, params={"status": "SUBMITTED", "q": d["profile"]["profileCode"]})
+    # Admin can still take a profile down
+    s, d = req("GET", "/admin/profiles", admin, params={"status": "APPROVED", "q": d["profile"]["profileCode"]})
     check(
-        "Admin finds it among SUBMITTED profiles by its code",
+        "Admin finds it among live profiles by its code",
         s == 200 and d["total"] == 1 and d["data"][0]["photoCount"] == 1,
         d,
     )
+    s, d = req("GET", "/admin/profiles", admin, params={"status": "SUBMITTED"})
+    check("there is no 'waiting for review' list any more (400)", s == 400, s)
     s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "REJECTED"})
-    check("rejecting without a reason is refused (400)", s == 400, d)
+    check("asking for changes without a reason is refused (400)", s == 400, d)
     s, d = req(
         "POST",
         f"/admin/profiles/{pid}/status",
         admin,
         json={"status": "REJECTED", "note": "Please add a clear face photo"},
     )
-    check("Admin rejects with a reason", s == 200 and d["profile"]["status"] == "REJECTED", d)
+    check("Admin asks for changes with a reason", s == 200 and d["profile"]["status"] == "REJECTED", d)
     s, d = req("GET", "/me/profile", cust)
     check(
         "the customer sees REJECTED and why",
         d["profile"]["status"] == "REJECTED" and d["profile"]["statusNote"] == "Please add a clear face photo",
         d,
     )
-    req("POST", "/me/profile/submit", cust)
-    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
+    s, d = req("POST", "/me/profile/submit", cust)
     check(
-        "after submitting again, Admin approves",
-        s == 200 and d["profile"]["status"] == "APPROVED" and d["profile"]["approvedAt"],
+        "after fixing it, submitting puts it live again",
+        s == 200 and d["profile"]["status"] == "APPROVED" and d["profile"]["statusNote"] is None,
         d,
     )
     s, d = req("PATCH", "/me/profile", cust, json={"professsion": "ignored"} | {"profession": "Senior Engineer"})
-    check(
-        "editing an approved profile sends it back to Admin (SUBMITTED)",
-        s == 200 and d["profile"]["status"] == "SUBMITTED",
-        d,
-    )
+    check("editing a live profile keeps it live", s == 200 and d["profile"]["status"] == "APPROVED", d)
+    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "HIDDEN", "note": "Fake details"})
+    check("Admin hides it", s == 200 and d["profile"]["status"] == "HIDDEN", d)
+    s, d = req("POST", "/me/profile/submit", cust)
+    check("a hidden profile can't put itself back (409)", s == 409, d)
+    s, d = req("POST", f"/admin/profiles/{pid}/status", admin, json={"status": "APPROVED"})
+    check("Admin restores it", s == 200 and d["profile"]["status"] == "APPROVED", d)
 
     # At most 6 photos
     for _ in range(5):

@@ -71,7 +71,7 @@ def submit(me: CurrentUser = Depends(customer_only), db: Session = Depends(get_d
 )
 def add_my_photo(file: UploadFile = PhotoFile, me: CurrentUser = Depends(customer_only), db: Session = Depends(get_db)):
     p = service.get_my_profile(db, me.id, lock=True)
-    return {"profile": service.add_photo(db, p, _read_upload(file), by_admin=False)}
+    return {"profile": service.add_photo(db, p, _read_upload(file))}
 
 
 @customer_router.delete("/photos/{photo_id}", response_model=ProfileResponse, summary="Remove one of my photos")
@@ -216,7 +216,7 @@ def set_status(id: int, data: StatusIn, admin: CurrentUser = Depends(admin_only)
 def add_photo(
     id: int, file: UploadFile = PhotoFile, _: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
 ):
-    return {"profile": service.add_photo(db, service.get_profile(db, id, lock=True), _read_upload(file), by_admin=True)}
+    return {"profile": service.add_photo(db, service.get_profile(db, id, lock=True), _read_upload(file))}
 
 
 @admin_router.delete("/{id}/photos/{photo_id}", response_model=ProfileResponse, summary="Remove a photo")

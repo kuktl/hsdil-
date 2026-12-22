@@ -5,7 +5,7 @@ from app.integrations import push
 from app.models import AlertSettings, CustomerProfile, Device, Membership, Notification, User, utcnow
 
 # Which setting (alert_settings column) decides whether a kind of notification goes to the phone.
-# Kinds not listed are about the account itself (plan, payments, profile review, wallet).
+# Kinds not listed are about the account itself (plan, payments, profile status, wallet).
 _SETTING = {
     "INTEREST_RECEIVED": "interests",
     "INTEREST_ACCEPTED": "interests",

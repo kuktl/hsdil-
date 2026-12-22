@@ -89,7 +89,7 @@ class AlertSettingsOut(CamelModel):
     interests: bool = Field(description="Interests received, accepted or declined")
     profile_views: bool = Field(description="Someone viewed my profile")
     new_matches: bool = Field(description="New profiles in the categories I follow")
-    account: bool = Field(description="Plan, payments and profile review")
+    account: bool = Field(description="Plan, payments and profile status")
     categories: list[str] = Field(description='Home-screen categories followed with "Get alerts"')
 
 

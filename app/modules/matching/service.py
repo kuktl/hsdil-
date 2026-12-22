@@ -257,7 +257,7 @@ def _card_extras(db: Session, viewer: CustomerProfile, user_id: int, ids: list[i
         .scalar_subquery()
     )
     last_active = select(User.last_active_at).where(User.id == p.user_id).scalar_subquery()
-    # Platinum (lifetime) members' profiles are shown as Featured.
+    # Platinum members' profiles are shown as Featured.
     featured = (
         select(Membership.id)
         .join(MembershipPlan, MembershipPlan.id == Membership.plan_id)
@@ -265,7 +265,7 @@ def _card_extras(db: Session, viewer: CustomerProfile, user_id: int, ids: list[i
             Membership.user_id == p.user_id,
             Membership.status == "ACTIVE",
             Membership.ends_at > utcnow(),
-            MembershipPlan.months == 0,
+            MembershipPlan.code == "PLATINUM",
         )
         .exists()
     )
@@ -275,7 +275,7 @@ def _card_extras(db: Session, viewer: CustomerProfile, user_id: int, ids: list[i
     return {r[0]: tuple(r[1:]) for r in rows}
 
 
-def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[CustomerProfile], member: bool) -> list:
+def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[CustomerProfile]) -> list:
     extras = _card_extras(db, viewer, user_id, [p.id for p in profiles])
     new_since = utcnow() - timedelta(days=NEW_DAYS)
     cards = []
@@ -310,7 +310,6 @@ def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[Cu
                 "preferences_met": met,
                 "preferences_checked": total,
                 "photo_url": _photo_url(p.id, photo_id),
-                "photo_blurred": p.blur_photos and not member,
                 "shortlisted": bool(is_shortlisted),
                 "interest_sent": sent,
                 "interest_received": received,
@@ -350,7 +349,7 @@ def matches(db: Session, user_id: int, tab: str, limit: int, offset: int) -> dic
             )
             or 0
         )
-    return {"data": _cards(db, viewer, user_id, page, True), "total": len(pool), "new_today": new_today}
+    return {"data": _cards(db, viewer, user_id, page), "total": len(pool), "new_today": new_today}
 
 
 def _filtered(db: Session, viewer: CustomerProfile, user_id: int, f: dict):
@@ -418,9 +417,9 @@ def search(db: Session, user_id: int, f: dict, limit: int, offset: int) -> dict:
             pool = [p for p in pool if (horoscope.for_pair(viewer, p) or 0) >= min_gunas]
         if sort == "match":
             pool.sort(key=lambda p: score(viewer, p)[0], reverse=True)
-        return {"data": _cards(db, viewer, user_id, pool[offset : offset + limit], True), "total": len(pool)}
+        return {"data": _cards(db, viewer, user_id, pool[offset : offset + limit]), "total": len(pool)}
     rows, total = _page_with_total(db, ordered, limit, offset)
-    return {"data": _cards(db, viewer, user_id, [r[0] for r in rows], True), "total": total}
+    return {"data": _cards(db, viewer, user_id, [r[0] for r in rows]), "total": total}
 
 
 def _page_with_total(db: Session, query, limit: int, offset: int) -> tuple[list, int]:
@@ -479,7 +478,7 @@ def profile_views(db: Session, user_id: int, limit: int, offset: int) -> dict:
         .where(ProfileView.profile_id == viewer.id, _visible(viewer, user_id))
     )
     rows, total = _page_with_total(db, base.order_by(ProfileView.last_viewed_at.desc()), limit, offset)
-    cards = {c["id"]: c for c in _cards(db, viewer, user_id, [r[0] for r in rows], True)}
+    cards = {c["id"]: c for c in _cards(db, viewer, user_id, [r[0] for r in rows])}
     return {
         "data": [{"profile": cards[p.id], "times": t, "last_viewed_at": at} for p, t, at, _ in rows],
         "total": total,
@@ -565,15 +564,13 @@ def view(db: Session, user_id: int, profile_id: int) -> dict:
     viewer = _my_profile(db, user_id)
     p = _target(db, user_id, viewer, profile_id)
     _record_view(db, user_id, viewer, p)
-    member = True
     accepted = _accepted_between(db, user_id, viewer.id, p)
-    card = _cards(db, viewer, user_id, [p], member)[0]
+    card = _cards(db, viewer, user_id, [p])[0]
     photos = db.scalars(
         select(ProfilePhoto.id).where(ProfilePhoto.profile_id == p.id).order_by(ProfilePhoto.position)
     ).all()
     owner = db.get(User, p.user_id) if p.user_id else None
     horoscope_hidden = p.horoscope_private and not accepted
-    income_hidden = p.hide_income and not member
     return {
         **card,
         "full_name": _full(p),
@@ -587,8 +584,7 @@ def view(db: Session, user_id: int, profile_id: int) -> dict:
         "education_field": p.education_field,
         "college": p.college,
         "employed_at": p.employed_at,
-        "annual_income": None if income_hidden else p.annual_income,
-        "income_hidden": income_hidden,
+        "annual_income": p.annual_income,
         "father_occupation": p.father_occupation,
         "mother_occupation": p.mother_occupation,
         "siblings": p.siblings_details,
@@ -726,7 +722,7 @@ def interests(db: Session, user_id: int, box: str, limit: int, offset: int) -> d
         if other_ids
         else {}
     )
-    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()), True)} if profiles else {}
+    cards = {c["id"]: c for c in _cards(db, viewer, user_id, list(profiles.values()))} if profiles else {}
     out = []
     for r in rows:
         m = r._mapping

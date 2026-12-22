@@ -90,7 +90,7 @@ def overview(_: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)
             "mediators": users.get("MEDIATOR", 0),
             "admins": users.get("ADMIN", 0),
         },
-        "profiles": {s: profiles.get(s, 0) for s in ("DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "HIDDEN")}
+        "profiles": {s: profiles.get(s, 0) for s in ("DRAFT", "APPROVED", "REJECTED", "HIDDEN")}
         | {"total": sum(profiles.values())},
         "cards": {s.lower(): cards.get(s, 0) for s in ("CREATED", "ASSIGNED", "DISPATCHED", "DELIVERED", "CLAIMED")}
         | {"total": sum(cards.values())},
