@@ -25,7 +25,7 @@ services:
         value: staging
       # Browser addresses allowed to call the API: the admin dashboard and the website.
       - key: CORS_ORIGINS
-        value: https://haldi-admin.vercel.app,https://haldimatrimony.com,https://www.haldimatrimony.com
+        value: https://haldi-admin-theta.vercel.app,https://haldimatrimony.com,https://www.haldimatrimony.com
       - key: JWT_ACCESS_SECRET
         generateValue: true
       # Each server keeps this many database connections; the Supabase free pooler allows ~15.
