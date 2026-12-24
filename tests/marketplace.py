@@ -420,12 +420,31 @@ def main() -> int:
     check("...no search either", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
     s, d = req("POST", f"/matches/{gp}/interest", bride)
     check("non-member can't send interests", s == 403 and d["error"]["code"] == "MEMBERSHIP_REQUIRED", d)
+    # A Gold checkout left open in another tab, then Platinum bought first.
+    s, gold_open = req("POST", "/me/membership/checkout", bride, json={"planCode": "GOLD", "method": "UPI"})
     s, co = req("POST", "/me/membership/checkout", bride, json={"planCode": "PLATINUM", "method": "UPI"})
     req("POST", f"/payments/{co['order']['paymentId']}/fake-pay", bride)
     s, mine = req("GET", "/me/membership", bride)
     check(
         "Platinum lasts 1 year",
         mine["active"]["plan"]["months"] == 12 and 364 <= mine["active"]["daysLeft"] <= 366,
+        mine.get("active"),
+    )
+    s, d = req("POST", "/me/membership/quote", bride, json={"planCode": "GOLD"})
+    check("with Platinum active, Gold can't be bought", s == 400 and "renew Platinum" in d["error"]["message"], d)
+    s, d = req("POST", "/me/membership/checkout", bride, json={"planCode": "SILVER", "method": "UPI"})
+    check("...nor Silver", s == 400, d)
+    s, d = req("POST", f"/me/membership/orders/{gold_open['membershipId']}/retry", bride, json={"method": "UPI"})
+    check("...nor by retrying an old Gold order", s == 400, d)
+    s, d = req("POST", "/me/membership/quote", bride, json={"planCode": "PLATINUM"})
+    check("renewing Platinum is allowed", s == 200 and d["total"] == "4719.00", d)
+    s, d = req("POST", "/me/membership/quote", groom, json={"planCode": "SILVER"})
+    check("Gold member can move up to Silver", s == 200, d)
+    req("POST", f"/payments/{gold_open['order']['paymentId']}/fake-pay", bride)
+    s, mine = req("GET", "/me/membership", bride)
+    check(
+        "a Gold payment finishing late adds 3 months to Platinum, no downgrade",
+        mine["active"]["plan"]["code"] == "PLATINUM" and 453 <= mine["active"]["daysLeft"] <= 457,
         mine.get("active"),
     )
     s, d = req("POST", f"/matches/{bp}/interest", groom)

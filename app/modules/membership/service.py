@@ -123,8 +123,23 @@ def bill(plan: MembershipPlan, discount: Decimal) -> dict:
     return {"price": plan.price, "discount": discount, "gst": gst, "total": rupees(taxable + gst)}
 
 
+def check_not_lower(db: Session, user_id: int, plan: MembershipPlan) -> None:
+    """While a plan is active, only the same plan (renewal) or a higher one can be bought, so
+    nobody loses benefits they paid for, such as Platinum's Featured profile."""
+    current = active_membership(db, user_id)
+    if current is None:
+        return
+    m, current_plan = current
+    if plan.rank < current_plan.rank:
+        raise bad_request(
+            f"You have {current_plan.name} till {m.ends_at:%d %b %Y}. "
+            f"You can renew {current_plan.name} or choose a higher plan."
+        )
+
+
 def quote(db: Session, user_id: int, plan_code: str, coupon_code: str | None) -> dict:
     plan = plan_by_code(db, plan_code)
+    check_not_lower(db, user_id, plan)
     coupon_info = None
     discount = Decimal("0.00")
     if coupon_code:
@@ -169,7 +184,24 @@ def _activate(db: Session, payment: Payment) -> None:
     current = active_membership(db, m.user_id)
     carry = timedelta(0)
     if current is not None:
-        old, _ = current
+        old, old_plan = current
+        if plan.rank < old_plan.rank:
+            # A lower-plan order paid after a higher plan started (e.g. two checkouts open at
+            # once). The money is already taken, so add its months to the higher plan instead
+            # of downgrading.
+            old.ends_at = _add_months(old.ends_at, plan.months)
+            m.status, m.starts_at, m.ends_at = "REPLACED", now, _add_months(now, plan.months)
+            notify(
+                db,
+                m.user_id,
+                "MEMBERSHIP_ACTIVE",
+                f"{plan.months} months added to {old_plan.name}",
+                f"You kept {old_plan.name}. Valid till {old.ends_at:%d %b %Y}.",
+            )
+            log.warn("MEMBERSHIP", f"Order #{m.id} ({plan.code}) paid during {old_plan.code}; months added instead")
+            if m.coupon_id:
+                _redeem(db, m, db.get(User, m.user_id), plan)
+            return
         carry = max(old.ends_at - now, timedelta(0))
         old.status = "REPLACED"
     m.status, m.starts_at = "ACTIVE", now
@@ -284,8 +316,9 @@ def retry(db: Session, user_id: int, membership_id: int, method: str | None) -> 
     m = db.scalar(select(Membership).where(Membership.id == membership_id, Membership.user_id == user_id))
     if m is None:
         raise not_found("Order not found")
-    if m.status == "ACTIVE":
+    if m.status in ("ACTIVE", "REPLACED"):
         raise conflict("This membership is already active")
+    check_not_lower(db, user_id, db.get(MembershipPlan, m.plan_id))
     m.status = "PENDING"
     order_out = core.start(db, user_id, "MEMBERSHIP", m.total, m.id, method)
     db.commit()

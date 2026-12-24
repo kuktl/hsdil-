@@ -259,23 +259,26 @@ def membership_page():
         + """
 const params = new URLSearchParams(location.search);
 if (params.get("code")) $("coupon").value = params.get("code").toUpperCase();
-let plans = [], chosen = null, quoted = null;
+let plans = [], chosen = null, quoted = null, lowest = 0;
 
+// Plans come lowest first. With an active plan, only that plan (renewal) or a higher one can be bought.
 function drawPlans() {
   const box = $("plans"); box.innerHTML = "";
-  for (const p of plans) {
+  plans.forEach((p, i) => {
+    const open = i >= lowest;
     const d = document.createElement("div");
     d.className = "plan" + (p.code === chosen ? " on" : "");
+    if (!open) { d.style.opacity = "0.45"; d.style.cursor = "not-allowed"; }
     const left = document.createElement("div");
     const name = document.createElement("b"); name.textContent = p.name + (p.popular ? " ★" : "");
     const term = p.months === 12 ? "1 year" : p.months + " months";
-    const sub = document.createElement("small"); sub.textContent = term + " · " + p.features;
+    const sub = document.createElement("small"); sub.textContent = open ? term + " · " + p.features : "Lower than your current plan";
     left.append(name, sub);
     const price = document.createElement("div"); price.className = "price"; price.textContent = rupee(p.price);
     d.append(left, price);
-    d.onclick = () => { chosen = p.code; resetBill(); drawPlans(); };
+    if (open) d.onclick = () => { chosen = p.code; resetBill(); drawPlans(); };
     box.appendChild(d);
-  }
+  });
 }
 function resetBill() { quoted = null; $("bill").classList.add("hide"); $("payBtn").classList.add("hide");
   $("quoteBtn").classList.remove("hide"); err("planErr"); }
@@ -289,9 +292,13 @@ async function start(user) {
   $("who").textContent = user.name + " (+91 " + user.phone + ")";
   const [list, mine] = await Promise.all([api("/membership/plans"), api("/me/membership")]);
   plans = list.data; chosen = chosen || (plans.find((p) => p.popular) || plans[0] || {}).code;
+  lowest = 0;
   if (mine.active) {
     const a = mine.active;
-    $("current").textContent = "You already have " + a.plan.name + " till " + new Date(a.endsAt).toLocaleDateString("en-IN") + ". A new plan adds on after it.";
+    lowest = Math.max(plans.findIndex((p) => p.code === a.plan.code), 0);
+    if (plans.findIndex((p) => p.code === chosen) < lowest) chosen = plans[lowest].code;
+    $("current").textContent = "You have " + a.plan.name + " till " + new Date(a.endsAt).toLocaleDateString("en-IN") +
+      ". You can renew it or choose a higher plan; your remaining days are added on.";
     $("current").classList.remove("hide");
   }
   drawPlans(); show("stepPlan");
