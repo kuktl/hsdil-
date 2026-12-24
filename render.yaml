@@ -1,0 +1,58 @@
+# Render Blueprint: the backend API, website and payment webhook, built from the Dockerfile.
+# Render dashboard > New > Blueprint > pick this repo. Every push to main deploys again.
+#
+# Keys are marked "sync: false": Render asks for them once when the Blueprint is created and
+# keeps them in the dashboard (Environment tab). They are never written in this file.
+services:
+  - type: web
+    name: haldi-api
+    runtime: docker
+    # Closest Render region to the Supabase database and to users in India.
+    region: singapore
+    # Always on (no sleeping) and allows the migration step below. Free instances sleep.
+    plan: starter
+    numInstances: 1
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /health
+    # Brings the database up to date once per deploy, before the new server takes traffic.
+    # If it fails, the old server keeps running and nothing changes.
+    preDeployCommand: python -m alembic upgrade head
+    envVars:
+      # staging = online test server (test OTP codes and Razorpay test keys allowed).
+      # production = real users: needs MSG91, Razorpay live keys and the business details.
+      - key: ENVIRONMENT
+        value: staging
+      # Browser addresses allowed to call the API: the admin dashboard and the website.
+      - key: CORS_ORIGINS
+        value: https://haldi-admin.vercel.app,https://haldimatrimony.com,https://www.haldimatrimony.com
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      # Each server keeps this many database connections; the Supabase free pooler allows ~15.
+      - key: DATABASE_MAX_CONNECTIONS
+        value: "5"
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_BUCKET
+        value: haldi-private
+      - key: STORAGE_CACHE_MB
+        value: "64"
+      - key: ADMIN_RECHECK_SECONDS
+        value: "30"
+      - key: OTP_PROVIDER
+        value: console
+      - key: PAYMENT_PROVIDER
+        value: razorpay
+      # Asked for once in the dashboard (copy them from .env.cloud):
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
