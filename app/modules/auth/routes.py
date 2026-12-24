@@ -13,12 +13,15 @@ from app.modules.auth import otp, service
 from app.modules.auth.schemas import (
     ChangePasswordIn,
     CompleteSignupIn,
+    ForgotPasswordIn,
+    ForgotPasswordOut,
     LoginIn,
     OtpSendIn,
     OtpSendOut,
     OtpVerifyIn,
     OtpVerifyOut,
     RefreshIn,
+    ResetPasswordIn,
     SessionOut,
     TokensOut,
 )
@@ -97,6 +100,29 @@ def otp_complete_signup(data: CompleteSignupIn, db: Session = Depends(get_db)):
 )
 def login(data: LoginIn, db: Session = Depends(get_db)):
     return service.login(db, data)
+
+
+@router.post(
+    "/password/forgot",
+    response_model=ForgotPasswordOut,
+    summary="Admin forgot password: send a code by SMS",
+    description="Same answer for every number, so it can't reveal who is an admin. The code is never returned.",
+    dependencies=[Depends(auth_rate_limit)],
+    responses={429: {"description": "Asked again too soon, or too many codes this hour"}},
+)
+def password_forgot(data: ForgotPasswordIn, db: Session = Depends(get_db)):
+    return otp.send_reset_code(db, data.phone)
+
+
+@router.post(
+    "/password/reset",
+    response_model=SessionOut,
+    summary="Admin forgot password: set a new password with the SMS code (logs in)",
+    dependencies=[Depends(auth_rate_limit)],
+    responses={400: {"description": "Wrong, expired or used-up code, or password not allowed"}},
+)
+def password_reset(data: ResetPasswordIn, db: Session = Depends(get_db)):
+    return otp.reset_password(db, data.phone, data.code, data.new_password)
 
 
 @router.post(

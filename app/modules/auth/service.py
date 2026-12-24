@@ -127,10 +127,16 @@ def change_password(db: Session, user_id: int, current_password: str, new_passwo
             [{"field": "newPassword", "message": "New password must be different from the current one"}],
         )
 
+    tokens = set_new_password(db, user, new_password, "PASSWORD_CHANGED")
+    log.success("AUTH", f"Password changed for {user.name} ({user.role}, user #{user.id}); other sessions ended")
+    return tokens
+
+
+def set_new_password(db: Session, user: User, new_password: str, reason: str) -> TokensOut:
+    """Save the password, end every other session, and log in on this device."""
     user.password_hash = hash_password(new_password)
     user.must_change_password = False
-    revoke_all_for_user(db, user.id, "PASSWORD_CHANGED")
-    log.success("AUTH", f"Password changed for {user.name} ({user.role}, user #{user.id}); other sessions ended")
+    revoke_all_for_user(db, user.id, reason)
     return issue_session(db, user)
 
 

@@ -83,6 +83,28 @@ class ChangePasswordIn(CamelModel):
     }
 
 
+class ForgotPasswordIn(CamelModel):
+    phone: Phone
+
+    model_config = {"json_schema_extra": {"example": {"phone": "9000000000"}}}
+
+
+class ForgotPasswordOut(CamelModel):
+    sent: bool
+    expires_in_seconds: int
+    resend_after_seconds: int
+
+
+class ResetPasswordIn(CamelModel):
+    phone: Phone
+    code: Annotated[str, AfterValidator(_six_digits)] = Field(description="The 6-digit code sent by SMS")
+    new_password: Password
+
+    model_config = {
+        "json_schema_extra": {"example": {"phone": "9000000000", "code": "123456", "newPassword": "MyNewPassword2026"}}
+    }
+
+
 class PublicUser(CamelModel):
     id: int
     role: str

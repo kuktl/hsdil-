@@ -12,7 +12,7 @@ from app.integrations.sms import SmsError, send_login_code
 from app.logger import log, mask_phone
 from app.models import OtpCode, User, utcnow
 from app.modules.auth.schemas import PublicUser
-from app.modules.auth.service import issue_session
+from app.modules.auth.service import issue_session, set_new_password
 from app.modules.partners.service import link_referral
 from app.modules.users.service import create_user
 from app.security import SIGNUP_TOKEN_MINUTES, create_signup_token, hash_otp, otp_matches, read_signup_token
@@ -79,6 +79,59 @@ def send_code(db: Session, phone: str) -> dict:
 
 
 def verify_code(db: Session, phone: str, code: str) -> dict:
+    use_code(db, phone, code)
+
+    user = db.scalar(select(User).where(User.phone == phone))
+    if user is None:
+        log.info("OTP", f"New number verified: {mask_phone(phone)}. Waiting for sign-up details")
+        return {
+            "is_new_user": True,
+            "signup_token": create_signup_token(phone),
+            "signup_token_expires_in_seconds": SIGNUP_TOKEN_MINUTES * 60,
+        }
+    if user.role == "ADMIN":
+        raise forbidden("Admins log in with phone and password")
+    if user.status != "ACTIVE":
+        log.warn("AUTH", f"Blocked account tried to log in: {user.name} (user #{user.id})")
+        raise forbidden("This account has been blocked. Contact Haldi Matrimony support.")
+
+    log.success("AUTH", f"Login successful with OTP: {user.name} ({user.role}, user #{user.id})")
+    tokens = issue_session(db, user)
+    return {"is_new_user": False, "user": PublicUser.model_validate(user), **tokens.model_dump()}
+
+
+def _resettable_admin(db: Session, phone: str) -> User | None:
+    user = db.scalar(select(User).where(User.phone == phone))
+    if user is None or user.role != "ADMIN" or user.status != "ACTIVE" or user.password_hash is None:
+        return None
+    return user
+
+
+def send_reset_code(db: Session, phone: str) -> dict:
+    """Forgot password (admins): a code by SMS. The answer is the same for any number, so this
+    can't be used to find out who is an admin, and the code is never returned, not even in
+    test mode, because anyone who knows an admin's number could otherwise take over the account."""
+    answer = {"sent": True, "expires_in_seconds": CODE_MINUTES * 60, "resend_after_seconds": RESEND_AFTER_SECONDS}
+    if _resettable_admin(db, phone) is None:
+        log.warn("AUTH", f"Password reset asked for {mask_phone(phone)}, which is not an active admin; nothing sent")
+        return answer
+    send_code(db, phone)
+    log.info("AUTH", f"Password reset code sent to admin {mask_phone(phone)}")
+    return answer
+
+
+def reset_password(db: Session, phone: str, code: str, new_password: str) -> dict:
+    user = _resettable_admin(db, phone)
+    if user is None:
+        raise _code_error("This code isn't valid. Please request a new one.")
+    use_code(db, phone, code)
+    tokens = set_new_password(db, user, new_password, "PASSWORD_RESET")
+    log.success("AUTH", f"Password reset with an SMS code: {user.name} (admin #{user.id}); other sessions ended")
+    return {"user": PublicUser.model_validate(user), **tokens.model_dump()}
+
+
+def use_code(db: Session, phone: str, code: str) -> None:
+    """Check the latest code for this number and close it, or raise a 400 the app shows as is."""
     now = utcnow()
     # Row lock: concurrent guesses can't bypass the attempt limit.
     otp = db.scalar(
@@ -107,24 +160,6 @@ def verify_code(db: Session, phone: str, code: str) -> dict:
 
     otp.closed_at, otp.closed_reason = now, "VERIFIED"
     db.commit()
-
-    user = db.scalar(select(User).where(User.phone == phone))
-    if user is None:
-        log.info("OTP", f"New number verified: {mask_phone(phone)}. Waiting for sign-up details")
-        return {
-            "is_new_user": True,
-            "signup_token": create_signup_token(phone),
-            "signup_token_expires_in_seconds": SIGNUP_TOKEN_MINUTES * 60,
-        }
-    if user.role == "ADMIN":
-        raise forbidden("Admins log in with phone and password")
-    if user.status != "ACTIVE":
-        log.warn("AUTH", f"Blocked account tried to log in: {user.name} (user #{user.id})")
-        raise forbidden("This account has been blocked. Contact Haldi Matrimony support.")
-
-    log.success("AUTH", f"Login successful with OTP: {user.name} ({user.role}, user #{user.id})")
-    tokens = issue_session(db, user)
-    return {"is_new_user": False, "user": PublicUser.model_validate(user), **tokens.model_dump()}
 
 
 def complete_signup(

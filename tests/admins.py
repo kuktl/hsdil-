@@ -12,6 +12,7 @@ import sys
 
 import httpx
 from dotenv import load_dotenv
+from sqlalchemy import text
 
 from tests import cleanup
 
@@ -42,6 +43,10 @@ def req(method: str, path: str, token: str | None = None, **kw):
 
 def login(phone: str, password: str):
     return req("POST", "/auth/login", json={"phone": phone, "password": password})
+
+
+def reset(phone: str, code: str, new_password: str):
+    return req("POST", "/auth/password/reset", json={"phone": phone, "code": code, "newPassword": new_password})
 
 
 def main() -> int:
@@ -104,10 +109,38 @@ def main() -> int:
     s, d = req("POST", "/admin/admins/999999999/password", me, json={"password": "ResetTemp2026"})
     check("unknown admin: 404", s == 404, d)
 
+    print("  -- Forgot password on the login page (SMS code) --")
+    s, d = req("POST", "/auth/password/forgot", json={"phone": new_phone})
+    check("code sent to an admin, never shown", s == 200 and d["sent"] and "devCode" not in d, d)
+    stranger = "9" + str(random.randint(100000000, 999999999))
+    s, d2 = req("POST", "/auth/password/forgot", json={"phone": stranger})
+    check("same answer for a number that isn't an admin", s == 200 and d2 == d, d2)
+    _known_code(new_phone, "424242")
+    s, d = reset(new_phone, "111111", "ForgotNew2026")
+    check("wrong code refused", s == 400 and "Incorrect code" in d["error"]["message"], d)
+    s, d = reset(new_phone, "424242", "short")
+    check("new password must be at least 8 characters", s == 400, d)
+    s, d = reset(new_phone, "424242", "ForgotNew2026")
+    check(
+        "right code: new password saved and logged in",
+        s == 200 and d.get("accessToken") and d["user"]["mustChangePassword"] is False,
+        d,
+    )
+    s, _ = login(new_phone, "ResetTemp2026")
+    check("old password no longer works", s == 401)
+    s, _ = login(new_phone, "ForgotNew2026")
+    check("new password works", s == 200)
+    s, d = reset(new_phone, "424242", "Again2026xx")
+    check("a used code can't be used again", s == 400, d)
+    _known_code(stranger, "515151")
+    s, d = reset(stranger, "515151", "Stranger2026")
+    check("a number that isn't an admin can't reset", s == 400, d)
+    _forget_codes(new_phone, stranger)
+
     print("  -- Removing access --")
     s, _ = req("PATCH", f"/admin/admins/{new_id}/status", me, json={"status": "BLOCKED"})
     check("access removed", s == 200)
-    s, _ = login(new_phone, "ResetTemp2026")
+    s, _ = login(new_phone, "ForgotNew2026")
     check("removed admin can't log in", s == 403)
 
     print("  -- Emergency reset from the server (nobody can log in) --")
@@ -126,6 +159,28 @@ def main() -> int:
 
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
+
+
+def _known_code(phone: str, code: str) -> None:
+    """Stands in for reading the SMS: adds a code we know as the newest one for this number."""
+    from app.database import engine
+    from app.security import hash_otp
+
+    with engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO otp_codes (phone, code_hash, attempts, expires_at, created_at)"
+                " VALUES (:p, :h, 0, timezone('utc', now()) + interval '5 minutes', timezone('utc', now()))"
+            ),
+            {"p": phone, "h": hash_otp(phone, code)},
+        )
+
+
+def _forget_codes(*phones: str) -> None:
+    from app.database import engine
+
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM otp_codes WHERE phone = ANY(:p)"), {"p": list(phones)})
 
 
 def me_id(token: str) -> int:
