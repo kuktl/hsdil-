@@ -19,7 +19,7 @@ from app.database import SessionLocal
 from app.integrations import storage
 from app.models import CustomerProfile, OtpCode, PartnerCoupon, ProfilePhoto, User
 from app.modules.auth import otp
-from tests import cleanup
+from tests import cleanup, samples
 
 with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -28,7 +28,6 @@ load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
 client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
 web = httpx.Client(base_url=BASE, timeout=60)
-PNG = b"\x89PNG\r\n\x1a\n"
 passed = failed = 0
 
 
@@ -106,7 +105,7 @@ def main() -> int:
     number = phone()
     v = login(number, "CUSTOMER", "Delete Me")
     cust, cust_refresh, cust_id = v["accessToken"], v["refreshToken"], v["user"]["id"]
-    s, d = req("POST", "/me/profile/photos", cust, files={"file": ("p.png", PNG + os.urandom(500), "image/png")})
+    s, d = req("POST", "/me/profile/photos", cust, files={"file": ("p.jpg", samples.face(500), "image/jpeg")})
     check("profile photo uploaded", s == 201, d)
     key = None
     with SessionLocal() as db:

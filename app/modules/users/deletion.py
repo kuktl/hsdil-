@@ -69,8 +69,7 @@ def delete_account(db: Session, user_id: int, how: str) -> None:
 
     pp = db.get(PartnerProfile, user.id)
     if pp is not None:
-        if pp.id_proof_key:
-            files.append(pp.id_proof_key)
+        files += [k for k in (pp.id_proof_key, pp.id_proof_back_key) if k]
         db.delete(pp)
 
     db.execute(delete(Interest).where(Interest.from_user_id == user.id))

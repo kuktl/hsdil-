@@ -384,6 +384,8 @@ class PartnerProfile(Base):
     kyc_note: Mapped[str | None] = mapped_column(String(255))
     id_proof_key: Mapped[str | None] = mapped_column(String(200))
     id_proof_type: Mapped[str | None] = mapped_column(String(30))
+    id_proof_number: Mapped[str | None] = mapped_column(String(30))  # Aadhaar: only "XXXX XXXX 1234"
+    id_proof_back_key: Mapped[str | None] = mapped_column(String(200))
     kyc_submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     kyc_decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     bank_holder: Mapped[str | None] = mapped_column(String(100))

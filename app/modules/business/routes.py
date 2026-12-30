@@ -320,6 +320,8 @@ def one_mediator(id: int, _: CurrentUser = Depends(admin_only), db: Session = De
         "partnerCode": f"MED-{id:04d}",
         "kycNote": pp.kyc_note if pp else None,
         "idProofType": pp.id_proof_type if pp else None,
+        "idProofNumber": pp.id_proof_number if pp else None,
+        "idProofHasBack": bool(pp and pp.id_proof_back_key),
         "bankLabel": f"{pp.bank_name or 'Bank'} ••••{pp.bank_account[-4:]}" if pp and pp.bank_account else None,
         "referralCode": pp.referral_code if pp else None,
     }

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.errors import bad_request, conflict, not_found
-from app.integrations import storage
+from app.integrations import images, storage
 from app.logger import log, mask_phone
 from app.models import (
     CouponPack,
@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.modules.membership.service import money_text, short_name
 from app.modules.notifications.service import notify, notify_admins
+from app.modules.partners import id_numbers
 
 IST = ZoneInfo("Asia/Kolkata")
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -99,6 +100,8 @@ def partner_dict(db: Session, user: User, pp: PartnerProfile, stats: dict | None
         "kyc_status": pp.kyc_status,
         "kyc_note": pp.kyc_note,
         "id_proof_type": pp.id_proof_type,
+        "id_proof_number": pp.id_proof_number,
+        "id_proof_has_back": pp.id_proof_back_key is not None,
         "kyc_submitted_at": pp.kyc_submitted_at,
         "bank": {
             "holder": pp.bank_holder,
@@ -132,33 +135,86 @@ def _proof_type(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+_MAX_PROOF_BYTES = 8 * 1024 * 1024
+
+
+def _invalid(field: str, message: str):
+    return bad_request("Some fields are invalid", [{"field": field, "message": message}])
+
+
+def _proof_file(data: bytes, field: str, front: bool) -> tuple[str, str]:
+    """Checks one uploaded side of the ID; returns (content type, extension)."""
+    if len(data) > _MAX_PROOF_BYTES:
+        raise _invalid(field, "The file must be smaller than 8 MB")
+    kind = _proof_type(data)
+    if kind is None:
+        raise _invalid(field, "Upload a photo (JPEG, PNG, WEBP) or a PDF")
+    if kind[1] != "pdf":
+        try:
+            images.check_id_card(data, front=front)
+        except images.ImageProblem as e:
+            raise _invalid(field, e.message) from None
+    return kind
+
+
 def register(
-    db: Session, user_id: int, name: str, business_name: str, city: str, proof_type: str, data: bytes | None
+    db: Session,
+    user_id: int,
+    name: str,
+    business_name: str,
+    city: str,
+    proof_type: str,
+    proof_number: str | None,
+    front: bytes | None,
+    back: bytes | None,
 ) -> dict:
+    """Details plus the ID proof. A new front replaces both sides; the back is needed for every
+    ID except PAN, unless the front is a PDF (which usually holds both sides)."""
     user = db.get(User, user_id)
     pp = get_partner(db, user, lock=True)
     if pp.kyc_status == "VERIFIED":
         raise conflict("You're already verified")
-    if data is None and pp.id_proof_key is None:
-        raise bad_request("Some fields are invalid", [{"field": "file", "message": "Upload your Aadhaar or PAN"}])
-    old_key = None
-    if data is not None:
-        if len(data) > 8 * 1024 * 1024:
-            raise bad_request("The file must be smaller than 8 MB")
-        kind = _proof_type(data)
-        if kind is None:
-            raise bad_request("Upload a photo (JPEG, PNG, WEBP) or a PDF")
-        key = f"kyc/{user.id}/{secrets.token_hex(12)}.{kind[1]}"
-        storage.save(key, data)
-        old_key, pp.id_proof_key = pp.id_proof_key, key
+
+    number = id_numbers.normalise(proof_type, proof_number or "")
+    if number is None:
+        raise _invalid("idProofNumber", id_numbers.message(proof_type))
+    changed_type = pp.id_proof_type is not None and pp.id_proof_type != proof_type
+    if front is None and (pp.id_proof_key is None or changed_type):
+        raise _invalid("file", "Upload a photo of the front of your ID card")
+
+    front_kind = _proof_file(front, "file", front=True) if front is not None else None
+    back_kind = _proof_file(back, "back", front=False) if back is not None else None
+    front_is_pdf = front_kind[1] == "pdf" if front_kind else (pp.id_proof_key or "").endswith(".pdf")
+    if proof_type in id_numbers.NEEDS_BACK and not front_is_pdf:
+        keeps_old_back = front is None and pp.id_proof_back_key is not None
+        if back is None and not keeps_old_back:
+            raise _invalid("back", "Upload a photo of the back of your ID card")
+
+    old_keys: list[str] = []
+    if front is not None:
+        key = f"kyc/{user.id}/{secrets.token_hex(12)}.{front_kind[1]}"
+        storage.save(key, front)
+        old_keys += [k for k in (pp.id_proof_key, pp.id_proof_back_key) if k]
+        pp.id_proof_key, pp.id_proof_back_key = key, None
+    if back is not None and proof_type in id_numbers.NEEDS_BACK and not front_is_pdf:
+        key = f"kyc/{user.id}/{secrets.token_hex(12)}.{back_kind[1]}"
+        storage.save(key, back)
+        if pp.id_proof_back_key:
+            old_keys.append(pp.id_proof_back_key)
+        pp.id_proof_back_key = key
+    if proof_type not in id_numbers.NEEDS_BACK and pp.id_proof_back_key:
+        old_keys.append(pp.id_proof_back_key)
+        pp.id_proof_back_key = None
+
     user.name = name
-    pp.business_name, pp.city, pp.id_proof_type = business_name, city, proof_type
+    pp.business_name, pp.city = business_name, city
+    pp.id_proof_type, pp.id_proof_number = proof_type, number
     pp.kyc_status, pp.kyc_note, pp.kyc_submitted_at = "PENDING", None, utcnow()
     notify_admins(db, "PARTNER_KYC", "Mediator waiting for verification", f"{name} ({business_name}, {city}).")
     db.commit()
-    if old_key:
-        storage.delete(old_key)
-    log.success("PARTNERS", f"{name} (user #{user.id}) sent ID proof for verification")
+    for key in old_keys:
+        storage.delete(key)
+    log.success("PARTNERS", f"{name} (user #{user.id}) sent {proof_type} for verification")
     return partner_dict(db, user, pp)
 
 
@@ -786,11 +842,12 @@ def kyc_queue(db: Session, status: str | None, limit: int, offset: int) -> dict:
     return {"data": [partner_dict(db, u, pp, stats[u.id]) for pp, u in rows], "total": total}
 
 
-def id_proof(db: Session, user_id: int) -> tuple[bytes, str]:
+def id_proof(db: Session, user_id: int, side: str = "front") -> tuple[bytes, str]:
     pp = db.get(PartnerProfile, user_id)
-    data = storage.read(pp.id_proof_key) if pp and pp.id_proof_key else None
+    key = (pp.id_proof_key if side == "front" else pp.id_proof_back_key) if pp else None
+    data = storage.read(key) if key else None
     if data is None:
-        raise not_found("No ID proof uploaded")
+        raise not_found("No ID proof uploaded" if side == "front" else "No back side uploaded")
     kind = _proof_type(data)
     return data, kind[0] if kind else "application/octet-stream"
 

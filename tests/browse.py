@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from sqlalchemy import text
 
 from app.database import engine
-from tests import cleanup
+from tests import cleanup, samples
 
 with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -23,7 +23,6 @@ with contextlib.suppress(AttributeError):
 load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
 client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 PDF = b"%PDF-1.4\n% horoscope\n"
 passed = failed = 0
 
@@ -85,7 +84,7 @@ def live_profile(token: str, admin: str, fields: dict) -> int:
     }
     s, d = req("PATCH", "/me/profile", token, json={**base, **fields})
     assert s == 200, d
-    req("POST", "/me/profile/photos", token, files={"file": ("a.png", PNG, "image/png")})
+    req("POST", "/me/profile/photos", token, files={"file": ("a.jpg", samples.FACE, "image/jpeg")})
     req("POST", "/me/profile/accept-terms", token, json={"version": "2026-11"})
     s, d = req("POST", "/me/profile/submit", token)
     assert s == 200, d
@@ -194,7 +193,7 @@ def main() -> int:
         photo_of = dict(c.execute(sql, {"a": og, "b": nb}).tuples().all())
     auth = {"Authorization": f"Bearer {groom}"}
     r = client.get(f"/profiles/{nb}/photos/{photo_of[nb]}", headers=auth)
-    check("a groom sees a bride's photo", r.status_code == 200 and r.content.startswith(PNG[:8]), r.status_code)
+    check("a groom sees a bride's photo", r.status_code == 200 and r.content == samples.FACE, r.status_code)
     r = client.get(f"/profiles/{og}/photos/{photo_of[og]}", headers=auth)
     check("...but not another groom's photo (403)", r.status_code == 403, r.status_code)
     s, d = req("GET", "/search?category=HOROSCOPE&limit=100", groom)

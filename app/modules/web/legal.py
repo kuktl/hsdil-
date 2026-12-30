@@ -26,8 +26,9 @@ India's Digital Personal Data Protection Act, 2023.</p>
   of birth, height, religion, caste, mother tongue, education, job, income, family details, partner
   preferences, horoscope details and photos. Some of these, like religion and caste, are sensitive;
   you choose whether to give them.</li>
- <li><b>Partner details (mediators):</b> business name, city, a photo of an identity document for
-  verification, and the bank account we pay your earnings into.</li>
+ <li><b>Partner details (mediators):</b> business name, city, photos of an identity document
+  (Aadhaar, PAN, Voter ID or driving licence) and its number for verification (for Aadhaar we keep
+  only the last 4 digits), and the bank account we pay your earnings into.</li>
  <li><b>Payments:</b> the plan you bought, the amount, the coupon used, and the payment reference.
   Card, UPI and bank details are handled by our payment partner Razorpay; we never see or store
   them.</li>

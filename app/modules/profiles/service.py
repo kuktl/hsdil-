@@ -5,7 +5,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.errors import bad_request, conflict, forbidden, not_found
-from app.integrations import storage
+from app.integrations import images, storage
 from app.logger import log, mask_phone
 from app.models import CustomerProfile, ProfilePhoto, User, utcnow
 from app.modules.matching.service import tags
@@ -345,6 +345,10 @@ def add_photo(db: Session, p: CustomerProfile, data: bytes) -> dict:
     kind = _image_type(data)
     if kind is None:
         raise bad_request("Only photos can be uploaded (JPEG, PNG or WEBP)")
+    try:
+        images.check_profile_photo(data)
+    except images.ImageProblem as e:
+        raise bad_request(e.message) from None
     content_type, ext = kind
 
     key = f"profiles/{p.id}/{secrets.token_hex(12)}.{ext}"

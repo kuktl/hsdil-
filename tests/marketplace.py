@@ -16,6 +16,7 @@ import httpx
 from dotenv import load_dotenv
 from sqlalchemy import text
 
+from tests import samples
 from tests.cleanup import test_admin
 
 with contextlib.suppress(AttributeError):
@@ -24,7 +25,6 @@ with contextlib.suppress(AttributeError):
 load_dotenv()
 BASE = os.getenv("SMOKE_BASE_URL", f"http://localhost:{os.getenv('PORT', '4001')}")
 client = httpx.Client(base_url=BASE + "/api/v1", timeout=60)
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 passed = failed = 0
 created_users: list[int] = []
 
@@ -97,7 +97,7 @@ def live_profile(token: str, admin: str, fields: dict) -> int:
     }
     s, d = req("PATCH", "/me/profile", token, json={**base, **fields})
     assert s == 200, d
-    req("POST", "/me/profile/photos", token, files={"file": ("a.png", PNG, "image/png")})
+    req("POST", "/me/profile/photos", token, files={"file": ("a.jpg", samples.FACE, "image/jpeg")})
     req("POST", "/me/profile/accept-terms", token, json={"version": "2026-11"})
     s, d = req("POST", "/me/profile/submit", token)
     assert s == 200 and d["profile"]["status"] == "APPROVED", d  # live at once, no review
@@ -171,35 +171,59 @@ def main() -> int:
     check("partner code and referral link", me["partnerCode"] == f"MED-{med_id:04d}" and "/r/RK" in me["referralLink"])
     s, d = req("GET", "/partner/packs", med)
     check("mediators can't buy packs in the app any more", s == 404, d)
-    s, d = req(
-        "POST",
-        "/partner/registration",
-        med,
-        data={
-            "name": "Ramakrishna Kandula",
-            "businessName": "Sri Sai Bureau",
-            "city": "Karimnagar",
-            "idProofType": "AADHAAR",
-        },
+    details = {"name": "Ramakrishna Kandula", "businessName": "Sri Sai Bureau", "city": "Karimnagar"}
+
+    def register(fields: dict, front: bytes | None = None, back: bytes | None = None):
+        files = {}
+        if front is not None:
+            files["file"] = ("front.jpg", front, "image/jpeg")
+        if back is not None:
+            files["back"] = ("back.jpg", back, "image/jpeg")
+        return req("POST", "/partner/registration", med, data={**details, **fields}, files=files or None)
+
+    def field_error(d: dict, field: str) -> bool:
+        return any(x.get("field") == field for x in d.get("error", {}).get("details", []))
+
+    aadhaar = {"idProofType": "AADHAAR", "idProofNumber": samples.VALID_AADHAAR}
+    s, d = register({"idProofType": "AADHAAR"}, samples.ID_FRONT, samples.ID_BACK)
+    check("registration needs the ID number", s == 400 and field_error(d, "idProofNumber"), d)
+    s, d = register({"idProofType": "AADHAAR", "idProofNumber": "1234 5678 9012"}, samples.ID_FRONT, samples.ID_BACK)
+    check("a wrong Aadhaar number is refused (check digit)", s == 400 and field_error(d, "idProofNumber"), d)
+    s, d = register({"idProofType": "PAN", "idProofNumber": "12345ABCDE"}, samples.ID_FRONT)
+    check("a wrong PAN is refused", s == 400 and field_error(d, "idProofNumber"), d)
+    s, d = register(aadhaar)
+    check("registration needs the front of the card", s == 400 and field_error(d, "file"), d)
+    s, d = register(aadhaar, samples.ID_FRONT)
+    check("Aadhaar also needs the back of the card", s == 400 and field_error(d, "back"), d)
+    if samples.CHECKS_ON:
+        s, d = register(aadhaar, samples.NO_PERSON, samples.ID_BACK)
+        check("a front without the holder's photo is refused", s == 400 and "holder's photo" in str(d), d)
+        s, d = register(aadhaar, samples.FACE_BLURRY, samples.ID_BACK)
+        check("a blurry card is refused", s == 400 and "blurry" in str(d), d)
+    s, d = register(aadhaar, samples.ID_FRONT, samples.ID_BACK)
+    check(
+        "registration sent: pending, only the last 4 Aadhaar digits kept",
+        s == 200 and d["kycStatus"] == "PENDING" and d["idProofNumber"] == "XXXX XXXX 5246" and d["idProofHasBack"],
+        d,
     )
-    check("registration needs an ID file", s == 400, d)
-    s, d = req(
-        "POST",
-        "/partner/registration",
-        med,
-        data={
-            "name": "Ramakrishna Kandula",
-            "businessName": "Sri Sai Bureau",
-            "city": "Karimnagar",
-            "idProofType": "AADHAAR",
-        },
-        files={"file": ("id.png", PNG, "image/png")},
+    s, d = register({"idProofType": "PAN", "idProofNumber": "abcpk1234f"})
+    check("switching to PAN needs a new photo", s == 400 and field_error(d, "file"), d)
+    s, d = register({"idProofType": "PAN", "idProofNumber": "abcpk1234f"}, samples.ID_FRONT)
+    check(
+        "PAN: front only, number in capitals, old back removed",
+        s == 200 and d["idProofNumber"] == "ABCPK1234F" and not d["idProofHasBack"],
+        d,
     )
-    check("registration sent: pending", s == 200 and d["kycStatus"] == "PENDING", d)
+    s, d = register({"idProofType": "VOTER_ID", "idProofNumber": "abc1234567"}, samples.ID_FRONT, samples.ID_BACK)
+    check("Voter ID with both sides", s == 200 and d["idProofNumber"] == "ABC1234567" and d["idProofHasBack"], d)
+    s, d = register({"idProofType": "VOTER_ID", "idProofNumber": "ABC1234567", "city": "Warangal"})
+    check("details can change without uploading the card again", s == 200 and d["city"] == "Warangal", d)
     s, d = req("GET", "/admin/partners?status=PENDING", admin)
     check("Admin sees the mediator waiting", any(p["userId"] == med_id for p in d["data"]), d)
     s, d = req("GET", f"/admin/partners/{med_id}/id-proof", admin)
-    check("Admin can open the ID proof", s == 200)
+    check("Admin can open the front", s == 200 and d.content == samples.ID_FRONT)
+    s, d = req("GET", f"/admin/partners/{med_id}/id-proof?side=back", admin)
+    check("Admin can open the back", s == 200 and d.content == samples.ID_BACK)
     s, d = req("POST", f"/admin/partners/{med_id}/kyc", admin, json={"decision": "VERIFIED"})
     check("Admin verifies", s == 200 and d["kycStatus"] == "VERIFIED", d)
 

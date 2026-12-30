@@ -11,7 +11,7 @@ import sys
 import httpx
 from dotenv import load_dotenv
 
-from tests import cleanup
+from tests import cleanup, samples
 
 with contextlib.suppress(AttributeError):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -150,12 +150,17 @@ def main() -> int:
     check("a file that isn't a photo is refused (400)", s == 400 and "JPEG, PNG or WEBP" in str(d), d)
     s, d = upload("/me/profile/photos", cust, PNG + b"x" * (5 * 1024 * 1024))
     check("a photo bigger than 5 MB is refused (400)", s == 400 and "5 MB" in str(d), d)
-    photo_bytes = PNG + os.urandom(2000)
-    s, d = upload("/me/profile/photos", cust, photo_bytes)
+    if samples.CHECKS_ON:
+        s, d = upload("/me/profile/photos", cust, samples.FACE_BLURRY, "b.jpg", "image/jpeg")
+        check("a blurry photo is refused (400)", s == 400 and "blurry" in str(d), d)
+        s, d = upload("/me/profile/photos", cust, samples.NO_PERSON, "n.jpg", "image/jpeg")
+        check("a photo without a person is refused (400)", s == 400 and "couldn't find a face" in str(d), d)
+    photo_bytes = samples.face(2000)
+    s, d = upload("/me/profile/photos", cust, photo_bytes, "photo.jpg", "image/jpeg")
     photo = d["profile"]["photos"][0] if s == 201 else {}
     check(
         "a real photo is added as photo 1",
-        s == 201 and photo.get("position") == 1 and photo.get("contentType") == "image/png",
+        s == 201 and photo.get("position") == 1 and photo.get("contentType") == "image/jpeg",
         d,
     )
 
@@ -221,9 +226,9 @@ def main() -> int:
 
     # At most 6 photos
     for _ in range(5):
-        s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
+        s, d = upload("/me/profile/photos", cust, samples.face(500), "p.jpg", "image/jpeg")
     check("photos 2 to 6 are added", s == 201 and len(d["profile"]["photos"]) == 6, d)
-    s, d = upload("/me/profile/photos", cust, PNG + os.urandom(500))
+    s, d = upload("/me/profile/photos", cust, samples.face(500), "p.jpg", "image/jpeg")
     check("a 7th photo is refused (409)", s == 409, d)
     s, d = req("DELETE", f"/me/profile/photos/{photo['id']}", cust)
     check(
@@ -247,7 +252,7 @@ def main() -> int:
         s == 201 and ap["status"] == "APPROVED" and ap["source"] == "ADMIN" and ap["userId"] is None,
         d,
     )
-    s, d = upload(f"/admin/profiles/{ap['id']}/photos", admin, PNG + os.urandom(800))
+    s, d = upload(f"/admin/profiles/{ap['id']}/photos", admin, samples.face(800), "p.jpg", "image/jpeg")
     check("Admin adds a photo to it", s == 201 and len(d["profile"]["photos"]) == 1, d)
 
     kavya, _ = signup("CUSTOMER", "Kavya R", future_phone)

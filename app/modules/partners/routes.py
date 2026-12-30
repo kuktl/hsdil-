@@ -55,6 +55,8 @@ class PartnerOut(CamelModel):
     kyc_status: Literal["NOT_SUBMITTED", "PENDING", "VERIFIED", "REJECTED"]
     kyc_note: str | None
     id_proof_type: str | None
+    id_proof_number: str | None
+    id_proof_has_back: bool
     kyc_submitted_at: datetime | None
     bank: BankOut
     referral_code: str
@@ -250,19 +252,37 @@ def me(me: CurrentUser = Depends(mediator_only), db: Session = Depends(get_db)):
 @router.post(
     "/registration",
     response_model=PartnerOut,
-    summary="Send business details and an ID proof (Aadhaar or PAN, photo or PDF) for verification",
+    summary="Send business details and an ID proof for verification",
+    description="ID proof: Aadhaar, PAN, Voter ID or driving licence. `file` is the front (photo or PDF), "
+    "`back` the back side (needed for every ID except PAN, unless the front is a PDF). Photos are "
+    "checked for blur, light and the holder's photo on the front. Only the last 4 Aadhaar digits are kept.",
 )
 def register(
     name: Annotated[str, Form(min_length=2, max_length=100)],
     business_name: Annotated[str, Form(alias="businessName", min_length=2, max_length=150)],
     city: Annotated[str, Form(min_length=2, max_length=100)],
-    id_proof_type: Annotated[Literal["AADHAAR", "PAN"], Form(alias="idProofType")] = "AADHAAR",
+    id_proof_type: Annotated[
+        Literal["AADHAAR", "PAN", "VOTER_ID", "DRIVING_LICENCE"], Form(alias="idProofType")
+    ] = "AADHAAR",
+    id_proof_number: Annotated[str | None, Form(alias="idProofNumber", max_length=30)] = None,
     file: UploadFile | None = File(None),
+    back: UploadFile | None = File(None),
     me: CurrentUser = Depends(mediator_only),
     db: Session = Depends(get_db),
 ):
-    data = file.file.read(8 * 1024 * 1024 + 1) if file is not None else None
-    return service.register(db, me.id, name.strip(), business_name.strip(), city.strip(), id_proof_type, data)
+    front_data = file.file.read(8 * 1024 * 1024 + 1) if file is not None else None
+    back_data = back.file.read(8 * 1024 * 1024 + 1) if back is not None else None
+    return service.register(
+        db,
+        me.id,
+        name.strip(),
+        business_name.strip(),
+        city.strip(),
+        id_proof_type,
+        id_proof_number,
+        front_data,
+        back_data,
+    )
 
 
 @router.patch("/me", response_model=PartnerOut, summary="Change my name, business name or city")
@@ -375,11 +395,16 @@ def kyc_queue(
 @admin_router.get(
     "/{user_id}/id-proof",
     response_class=Response,
-    summary="The ID proof a mediator uploaded",
+    summary="The ID proof a mediator uploaded (front, or the back with ?side=back)",
     responses={200: {"content": {"image/jpeg": {}, "image/png": {}, "application/pdf": {}}}},
 )
-def id_proof(user_id: int, _: CurrentUser = Depends(admin_only), db: Session = Depends(get_db)):
-    data, content_type = service.id_proof(db, user_id)
+def id_proof(
+    user_id: int,
+    side: Literal["front", "back"] = "front",
+    _: CurrentUser = Depends(admin_only),
+    db: Session = Depends(get_db),
+):
+    data, content_type = service.id_proof(db, user_id, side)
     return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, no-store"})
 
 
