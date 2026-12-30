@@ -55,7 +55,7 @@ so it no longer sees yours. Haldi staff can see profiles to remove fake or abusi
 <h2>Who we share data with</h2>
 <ul>
  <li><b>Razorpay</b>, to take payments.</li>
- <li><b>Our SMS provider</b> [MSG91], to send login codes.</li>
+ <li><b>Our SMS provider</b> [OTP.dev], to send login codes.</li>
  <li><b>Our hosting and database providers</b> [Supabase; servers in India], who store the data for us.</li>
  <li><b>Google and Apple</b>, to deliver push notifications.</li>
  <li>Government authorities, when the law requires it.</li>

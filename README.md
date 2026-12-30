@@ -176,7 +176,7 @@ The server runs on [Render](https://render.com) from the `Dockerfile`, set up by
 
 **Every release:** push to `main`. Render builds the image, runs `alembic upgrade head` once (the pre-deploy command), then switches traffic to the new server only after `/health` answers. If the migration or the health check fails, the old server keeps running.
 
-**Settings:** Render → haldi-api → **Environment**. Changing a value restarts the server. `.env.cloud` is your local copy of the keys and is git-ignored: never commit or share it. To go live, set `ENVIRONMENT=production`, `OTP_PROVIDER=msg91` with the MSG91 keys, the Razorpay live keys, and `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `SUPPORT_PHONE`, `GRIEVANCE_OFFICER` (production refuses to start without them).
+**Settings:** Render → haldi-api → **Environment**. Changing a value restarts the server. `.env.cloud` is your local copy of the keys and is git-ignored: never commit or share it. To go live, set `ENVIRONMENT=production`, `OTP_PROVIDER=otpdev` with `OTPDEV_API_KEY` and `OTPDEV_TEMPLATE_ID`, the Razorpay live keys, and `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `SUPPORT_PHONE`, `GRIEVANCE_OFFICER` (production refuses to start without them).
 
 Server size: Starter (always on), 1 server. Each server keeps 5 database connections and the Supabase free pooler allows about 15.
 

@@ -20,7 +20,7 @@ services:
     preDeployCommand: python -m alembic upgrade head
     envVars:
       # staging = online test server (test OTP codes and Razorpay test keys allowed).
-      # production = real users: needs MSG91, Razorpay live keys and the business details.
+      # production = real users: needs the SMS provider (OTP.dev), Razorpay live keys and the business details.
       - key: ENVIRONMENT
         value: staging
       # Browser addresses allowed to call the API: the admin dashboard and the website.
@@ -40,11 +40,15 @@ services:
       - key: ADMIN_RECHECK_SECONDS
         value: "30"
       - key: OTP_PROVIDER
-        value: console
+        value: otpdev
       - key: PAYMENT_PROVIDER
         value: razorpay
       # Asked for once in the dashboard (copy them from .env.cloud):
       - key: DATABASE_URL
+        sync: false
+      - key: OTPDEV_API_KEY
+        sync: false
+      - key: OTPDEV_TEMPLATE_ID
         sync: false
       - key: SUPABASE_URL
         sync: false

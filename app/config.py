@@ -34,7 +34,11 @@ class Settings(BaseSettings):
     # How often an admin's access is re-checked, so a removed admin is locked out this fast.
     ADMIN_RECHECK_SECONDS: int = Field(default=30, ge=0, le=900)
 
-    OTP_PROVIDER: Literal["console", "msg91"] = "console"
+    OTP_PROVIDER: Literal["console", "otpdev", "msg91"] = "console"
+    # OTP.dev: the API key, the message template (it must contain {code}) and the sender name shown.
+    OTPDEV_API_KEY: str = ""
+    OTPDEV_TEMPLATE_ID: str = ""
+    OTPDEV_SENDER: str = "OTP Dev"
     MSG91_AUTH_KEY: str = ""
     MSG91_TEMPLATE_ID: str = ""
     PUSH_PROVIDER: Literal["console"] = "console"
@@ -82,6 +86,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _real_services_in_production(self):
+        otpdev_ready = self.OTPDEV_API_KEY and self.OTPDEV_TEMPLATE_ID and self.OTPDEV_SENDER
+        if self.OTP_PROVIDER == "otpdev" and not otpdev_ready:
+            raise ValueError("OTP_PROVIDER=otpdev requires OTPDEV_API_KEY, OTPDEV_TEMPLATE_ID and OTPDEV_SENDER")
         if self.OTP_PROVIDER == "msg91" and not (self.MSG91_AUTH_KEY and self.MSG91_TEMPLATE_ID):
             raise ValueError("OTP_PROVIDER=msg91 requires MSG91_AUTH_KEY and MSG91_TEMPLATE_ID")
         if self.STORAGE_PROVIDER == "supabase" and not (self.SUPABASE_URL and self.SUPABASE_SERVICE_KEY):
