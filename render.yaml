@@ -40,7 +40,7 @@ services:
       - key: ADMIN_RECHECK_SECONDS
         value: "30"
       - key: OTP_PROVIDER
-        value: otpdev
+        value: console
       - key: PAYMENT_PROVIDER
         value: razorpay
       # Asked for once in the dashboard (copy them from .env.cloud):
