@@ -67,5 +67,13 @@ def normalise(id_type: str, raw: str) -> str | None:
     return None
 
 
+CARD_NAMES = {
+    "AADHAAR": "Aadhaar card",
+    "PAN": "PAN card",
+    "VOTER_ID": "Voter ID card",
+    "DRIVING_LICENCE": "driving licence",
+}
+
+
 def message(id_type: str) -> str:
     return _MESSAGES.get(id_type, "Enter a valid ID number")

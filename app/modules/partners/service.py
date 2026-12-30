@@ -142,16 +142,16 @@ def _invalid(field: str, message: str):
     return bad_request("Some fields are invalid", [{"field": field, "message": message}])
 
 
-def _proof_file(data: bytes, field: str, front: bool) -> tuple[str, str]:
+def _proof_file(data: bytes, field: str, front: bool, card: str) -> tuple[str, str]:
     """Checks one uploaded side of the ID; returns (content type, extension)."""
     if len(data) > _MAX_PROOF_BYTES:
-        raise _invalid(field, "The file must be smaller than 8 MB")
+        raise _invalid(field, f"Upload a smaller file of your {card} (under 8 MB)")
     kind = _proof_type(data)
     if kind is None:
-        raise _invalid(field, "Upload a photo (JPEG, PNG, WEBP) or a PDF")
+        raise _invalid(field, f"Upload a photo (JPEG, PNG, WEBP) or a PDF of your {card}")
     if kind[1] != "pdf":
         try:
-            images.check_id_card(data, front=front)
+            images.check_id_card(data, front=front, card=card)
         except images.ImageProblem as e:
             raise _invalid(field, e.message) from None
     return kind
@@ -175,20 +175,22 @@ def register(
     if pp.kyc_status == "VERIFIED":
         raise conflict("You're already verified")
 
-    number = id_numbers.normalise(proof_type, proof_number or "")
-    if number is None:
-        raise _invalid("idProofNumber", id_numbers.message(proof_type))
+    # The photos are checked before the number, so a wrong card is reported as a wrong upload.
+    card = id_numbers.CARD_NAMES.get(proof_type, "ID card")
     changed_type = pp.id_proof_type is not None and pp.id_proof_type != proof_type
     if front is None and (pp.id_proof_key is None or changed_type):
-        raise _invalid("file", "Upload a photo of the front of your ID card")
-
-    front_kind = _proof_file(front, "file", front=True) if front is not None else None
-    back_kind = _proof_file(back, "back", front=False) if back is not None else None
+        raise _invalid("file", f"Upload a photo of the front of your {card}")
+    front_kind = _proof_file(front, "file", front=True, card=card) if front is not None else None
+    back_kind = _proof_file(back, "back", front=False, card=card) if back is not None else None
     front_is_pdf = front_kind[1] == "pdf" if front_kind else (pp.id_proof_key or "").endswith(".pdf")
     if proof_type in id_numbers.NEEDS_BACK and not front_is_pdf:
         keeps_old_back = front is None and pp.id_proof_back_key is not None
         if back is None and not keeps_old_back:
-            raise _invalid("back", "Upload a photo of the back of your ID card")
+            raise _invalid("back", f"Upload a photo of the back of your {card}")
+
+    number = id_numbers.normalise(proof_type, proof_number or "")
+    if number is None:
+        raise _invalid("idProofNumber", id_numbers.message(proof_type))
 
     old_keys: list[str] = []
     if front is not None:

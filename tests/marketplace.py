@@ -197,7 +197,17 @@ def main() -> int:
     check("Aadhaar also needs the back of the card", s == 400 and field_error(d, "back"), d)
     if samples.CHECKS_ON:
         s, d = register(aadhaar, samples.NO_PERSON, samples.ID_BACK)
-        check("a front without the holder's photo is refused", s == 400 and "holder's photo" in str(d), d)
+        check(
+            "a front without the holder's photo: 'Upload the correct ID proof'",
+            s == 400 and field_error(d, "file") and "Upload the correct ID proof" in str(d),
+            d,
+        )
+        s, d = register({"idProofType": "AADHAAR"}, samples.NO_PERSON, samples.ID_BACK)
+        check(
+            "a wrong card and no number: the upload is reported first",
+            s == 400 and field_error(d, "file") and "Upload" in d["error"]["details"][0]["message"],
+            d,
+        )
         s, d = register(aadhaar, samples.FACE_BLURRY, samples.ID_BACK)
         check("a blurry card is refused", s == 400 and "blurry" in str(d), d)
     s, d = register(aadhaar, samples.ID_FRONT, samples.ID_BACK)

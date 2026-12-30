@@ -134,22 +134,28 @@ def check_profile_photo(data: bytes) -> None:
     log.info("PHOTOS", f"Photo accepted: face {main.w:.0f}px, sharpness {sharpness:.0f}, brightness {brightness:.0f}")
 
 
-def check_id_card(data: bytes, front: bool) -> None:
-    """Readable card photo; the front must show the holder's photo. PDFs are not checked here."""
+def check_id_card(data: bytes, front: bool, card: str = "ID card") -> None:
+    """Readable card photo; the front must show the holder's photo. PDFs are not checked here.
+    Every message starts with what to upload, e.g. "Upload a clear photo of the front of your PAN card"."""
     if not _ready():
         return
-    img, short_side = _decode(data)
+    side = "front" if front else "back"
+    try:
+        img, short_side = _decode(data)
+    except ImageProblem:
+        message = f"Upload a JPEG or PNG photo of the {side} of your {card}. This file can't be opened."
+        raise ImageProblem(message) from None
     if short_side < ID_MIN_SIDE:
-        raise ImageProblem("This ID photo is too small to read. Please upload a bigger, clearer photo.")
+        raise ImageProblem(f"Upload a bigger photo of the {side} of your {card}. This one is too small to read.")
     gray = _gray(img, width=1000)
     brightness = float(gray.mean())
     if brightness < 40:
-        raise ImageProblem("This ID photo is too dark to read. Please take it in good light.")
+        raise ImageProblem(f"Upload a photo of your {card} taken in good light. This one is too dark to read.")
     sharpness = _sharpness(gray)
     if sharpness < ID_MIN_SHARPNESS:
-        raise ImageProblem("This ID photo is blurry. Please take a sharp photo where all the text is readable.")
+        raise ImageProblem(f"Upload a sharp photo of your {card} where all the text can be read. This one is blurry.")
     if front and not _faces(img, 0.6):
         raise ImageProblem(
-            "We couldn't find the holder's photo on this card. Please upload a clear photo of the front side."
+            f"Upload the correct ID proof: a clear photo of the front of your {card}, showing your photo on the card."
         )
     log.info("PARTNERS", f"ID {'front' if front else 'back'} accepted: sharpness {sharpness:.0f}")
