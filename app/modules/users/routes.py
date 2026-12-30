@@ -2,14 +2,14 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import CurrentUser, forget_admin, require_auth, require_role
 from app.errors import bad_request, conflict, not_found
 from app.logger import log, mask_phone
-from app.models import User, Wallet
+from app.models import Device, Notification, OtpCode, User, Wallet, utcnow
 from app.modules.auth.schemas import PublicUser
 from app.modules.auth.service import revoke_all_for_user
 from app.modules.common import CamelModel
@@ -238,6 +238,37 @@ def set_admin_status(
     log.info("USERS", f"Admin #{admin.id} {action} admin {target.name} (user #{id})")
     db.refresh(target)
     return UserOut(user=PublicUser.model_validate(target))
+
+
+@admins_router.delete(
+    "/{id}",
+    status_code=204,
+    summary="Delete an admin whose access was already removed",
+    description="Their name, phone and email are wiped and the phone number is freed. The record is kept anonymised, "
+    "because past approvals and payouts point at it.",
+    responses={400: {"description": "Remove their access first"}},
+)
+def delete_admin(id: int, admin: CurrentUser = Depends(require_role("ADMIN")), db: Session = Depends(get_db)):
+    if id == admin.id:
+        raise bad_request("You can't delete yourself")
+    target = db.scalar(select(User).where(User.id == id).with_for_update())
+    if target is None or target.role != "ADMIN" or target.deleted_at is not None:
+        raise not_found("Admin not found")
+    if target.status == "ACTIVE":
+        raise bad_request("Remove their access first, then delete them")
+    name, old_phone = target.name, target.phone
+    for model in (Device, Notification):
+        db.execute(delete(model).where(model.user_id == id))
+    db.execute(delete(OtpCode).where(OtpCode.phone == old_phone))
+    target.name = "Deleted admin"
+    target.phone = f"D{id}"  # not a phone number, so it can never match a login
+    target.email = None
+    target.password_hash = None
+    target.deleted_at = utcnow()
+    db.commit()
+    revoke_all_for_user(db, id, "DELETED")
+    forget_admin(id)
+    log.info("USERS", f"Admin #{admin.id} deleted admin {name} (user #{id}, phone {mask_phone(old_phone)})")
 
 
 @admins_router.post(

@@ -157,6 +157,25 @@ def main() -> int:
     )
     check("script refuses a number that isn't an admin", r.returncode == 1)
 
+    print("  -- Deleting an admin --")
+    req("PATCH", f"/admin/admins/{new_id}/status", me, json={"status": "ACTIVE"})
+    s, d = req("DELETE", f"/admin/admins/{new_id}", me)
+    check("an admin with access can't be deleted", s == 400 and "Remove their access first" in d["error"]["message"], d)
+    s, d = req("DELETE", f"/admin/admins/{me_id(me)}", me)
+    check("can't delete yourself", s == 400, d)
+    req("PATCH", f"/admin/admins/{new_id}/status", me, json={"status": "BLOCKED"})
+    s, _ = req("DELETE", f"/admin/admins/{new_id}", me)
+    check("removed admin deleted", s == 204)
+    s, d = req("GET", "/admin/admins", me)
+    check("no longer in the admin list", s == 200 and all(a["id"] != new_id for a in d["data"]), d)
+    s, _ = login(new_phone, temporary)
+    check("deleted admin can't log in", s in (401, 403))
+    s, d = req("DELETE", f"/admin/admins/{new_id}", me)
+    check("deleting again: 404", s == 404, d)
+    again = {"name": cleanup.TEST_ADMIN_NAME, "phone": new_phone, "password": "Temporary2026"}
+    s, d = req("POST", "/admin/admins", me, json=again)
+    check("their phone number can be added again", s == 201, d)
+
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
 

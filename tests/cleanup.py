@@ -24,7 +24,7 @@ from app.database import SessionLocal, engine
 from app.integrations import storage
 from app.modules.users.service import create_user
 
-TEST_ADMIN_NAME = "Test Admin"  # since() removes every admin with this name
+TEST_ADMIN_NAME = "Test Admin"  # since() removes every admin with this name (or deleted) added during the run
 
 
 def test_admin() -> tuple[str, str]:
@@ -82,7 +82,7 @@ def since(marker: dict[str, int]) -> None:
             c.execute(
                 text(
                     "SELECT id FROM users WHERE id > :m AND phone NOT LIKE '69999%'"
-                    " AND (role <> 'ADMIN' OR name = :admin)"
+                    " AND (role <> 'ADMIN' OR name IN (:admin, 'Deleted admin'))"
                 ),
                 {"m": marker["users"], "admin": TEST_ADMIN_NAME},
             ).scalars()
