@@ -144,6 +144,7 @@ class CustomerProfile(Base):
     sub_caste: Mapped[str | None] = mapped_column(String(100))
     gothram: Mapped[str | None] = mapped_column(String(100))
     city: Mapped[str | None] = mapped_column(String(100))
+    state: Mapped[str | None] = mapped_column(String(100))
     # Where the person lives; anything other than India counts as NRI.
     country: Mapped[str | None] = mapped_column(String(60), index=True)
 
@@ -185,6 +186,8 @@ class CustomerProfile(Base):
     pref_height_min_cm: Mapped[int | None] = mapped_column(Integer)
     pref_height_max_cm: Mapped[int | None] = mapped_column(Integer)
     pref_communities: Mapped[str | None] = mapped_column(String(300))
+    pref_religions: Mapped[str | None] = mapped_column(String(200))
+    pref_mother_tongues: Mapped[str | None] = mapped_column(String(300))
     pref_locations: Mapped[str | None] = mapped_column(String(300))
     pref_education: Mapped[str | None] = mapped_column(String(200))
     pref_marital_status: Mapped[str | None] = mapped_column(String(100))

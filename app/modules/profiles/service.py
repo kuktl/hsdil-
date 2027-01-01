@@ -37,7 +37,7 @@ FIELDS = [
     "diet", "about", "family_type", "family_values", "contact_person", "education_field", "college", "dosham",
     "horoscope_private", "pref_age_min", "pref_age_max", "pref_height_min_cm",
     "pref_height_max_cm", "pref_communities", "pref_locations", "pref_education", "pref_marital_status",
-    "country", "job_sector",
+    "country", "job_sector", "state", "pref_religions", "pref_mother_tongues",
 ]  # fmt: skip
 SWITCHES = ("horoscope_private",)
 MAX_PHOTOS = 6

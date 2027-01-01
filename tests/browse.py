@@ -300,6 +300,48 @@ def main() -> int:
     live_profile(sign_up("Sneha Test"), admin, {"name": "Sneha", "gender": "FEMALE", "country": "Canada"})
     check("new-match alerts switched off: no alert", new_match_alerts(groom) == 1)
 
+    print("  -- Every religion and community --")
+    ayesha = sign_up("Ayesha Test")
+    ab = live_profile(
+        ayesha,
+        admin,
+        {
+            "name": "Ayesha",
+            "gender": "FEMALE",
+            "religion": "MUSLIM",
+            "caste": "Sunni",
+            "motherTongue": "Urdu",
+            "city": "Mumbai",
+            "state": "Maharashtra",
+            "country": "India",
+            "prefReligions": "MUSLIM",
+            "prefMotherTongues": "Urdu, Hindi",
+        },
+    )
+    s, d = req("GET", "/me/profile", ayesha)
+    p = d.get("profile", {})
+    check(
+        "state and religion / mother-tongue preferences saved",
+        [p.get(k) for k in ("state", "prefReligions", "prefMotherTongues")] == ["Maharashtra", "MUSLIM", "Urdu, Hindi"],
+        p,
+    )
+    s, d = req("GET", "/search?religions=MUSLIM&limit=100", groom)
+    check("religion filter: Muslim lists Ayesha, not the Hindu bride", ab in ids(d) and gb not in ids(d), ids(d))
+    s, d = req("GET", "/search?religions=HINDU&limit=100", groom)
+    check("religion filter: Hindu leaves out Ayesha", ab not in ids(d) and gb in ids(d), ids(d))
+    s, d = req("GET", "/search?motherTongues=urdu,Marathi&limit=100", groom)
+    check("mother tongue filter (any case)", ab in ids(d) and gb not in ids(d), ids(d))
+    s, d = req("GET", "/search?locations=Maharashtra&limit=100", groom)
+    card = next((c for c in d.get("data", []) if c["id"] == ab), {})
+    check("location filter matches the state", ab in ids(d) and gb not in ids(d) and card.get("state") == "Maharashtra")
+    s, d = req("GET", "/search?communities=Sunni&religions=MUSLIM,JAIN&limit=100", groom)
+    check("community filter works for any community", ab in ids(d) and gb not in ids(d), ids(d))
+    all_religions = "HINDU MUSLIM CHRISTIAN SIKH JAIN BUDDHIST PARSI JEWISH NO_RELIGION OTHERS".split()
+    saved = [req("PATCH", "/me/profile", ayesha, json={"religion": r})[0] for r in all_religions]
+    check("all 10 religions can be saved", saved == [200] * 10, saved)
+    s, d = req("PATCH", "/me/profile", ayesha, json={"religion": "ATLANTEAN"})
+    check("an unknown religion is refused", s == 400 and d["error"]["details"][0]["field"] == "religion", d)
+
     print("  -- Delete with a reason --")
     s, d = req("DELETE", "/me?reason=FOUND_MATCH", second)
     check("delete account with a reason", s == 204, d)

@@ -27,6 +27,7 @@ class MatchCard(CamelModel):
     height_cm: int | None
     profession: str | None
     city: str | None
+    state: str | None
     country: str | None
     nri: bool
     job_sector: str | None
@@ -219,8 +220,10 @@ def search(
     q: str | None = Query(None, max_length=60, description="Name, profile ID or profession"),
     age_min: int | None = Query(None, alias="ageMin", ge=18, le=80),
     age_max: int | None = Query(None, alias="ageMax", ge=18, le=80),
-    communities: str | None = Query(None, description="Comma separated, e.g. Reddy,Velama"),
-    locations: str | None = Query(None, description="Comma separated, e.g. Hyderabad,USA / NRI"),
+    communities: str | None = Query(None, description="Comma separated, e.g. Agarwal,Nair"),
+    locations: str | None = Query(None, description="Comma separated cities, states or countries, e.g. Kerala,USA"),
+    religions: str | None = Query(None, description="Comma separated, e.g. HINDU,JAIN"),
+    mother_tongues: str | None = Query(None, alias="motherTongues", description="Comma separated, e.g. Hindi,Marathi"),
     education: str | None = Query(None, description="Comma separated: ENGINEERING, MEDICAL, MBA_CA, POST_GRADUATE"),
     marital_status: str | None = Query(None, alias="maritalStatus", description="Comma separated"),
     min_gunas: int | None = Query(
@@ -247,6 +250,8 @@ def search(
         "age_max": age_max,
         "communities": [c for c in _csv(communities) if c.lower() != "any"],
         "locations": _csv(locations),
+        "religions": [r.upper() for r in _csv(religions)],
+        "mother_tongues": _csv(mother_tongues),
         "education": _csv(education),
         "marital_status": _csv(marital_status),
         "min_gunas": min_gunas,

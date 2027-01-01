@@ -67,6 +67,15 @@ def _dob_bounds(age_min: int | None, age_max: int | None) -> tuple[date | None, 
     return earliest, latest
 
 
+def _lower(v: str | None) -> str:
+    return (v or "").strip().lower()
+
+
+def _where(p: CustomerProfile) -> str:
+    """City, state and country in one string, for location matching."""
+    return ", ".join(x for x in (p.city, p.state, p.country) if x)
+
+
 def _place_matches(city: str | None, wanted: list[str]) -> bool:
     if not city:
         return False
@@ -93,15 +102,19 @@ def score(viewer: CustomerProfile, other: CustomerProfile) -> tuple[int, int, in
     if _csv(viewer.pref_communities):
         checks.append(_community_matches(other.caste, _csv(viewer.pref_communities)))
     if _csv(viewer.pref_locations):
-        checks.append(_place_matches(other.city, _csv(viewer.pref_locations)))
+        checks.append(_place_matches(_where(other), _csv(viewer.pref_locations)))
     if _csv(viewer.pref_education):
         checks.append(other.education_field in _csv(viewer.pref_education))
     if _csv(viewer.pref_marital_status):
         checks.append(other.marital_status in _csv(viewer.pref_marital_status))
-    if viewer.religion and other.religion:
+    if _csv(viewer.pref_religions):
+        checks.append(other.religion in _csv(viewer.pref_religions))
+    elif viewer.religion and other.religion:
         checks.append(viewer.religion == other.religion)
-    if viewer.mother_tongue and other.mother_tongue:
-        checks.append(viewer.mother_tongue.strip().lower() == other.mother_tongue.strip().lower())
+    if _csv(viewer.pref_mother_tongues):
+        checks.append(_lower(other.mother_tongue) in {_lower(t) for t in _csv(viewer.pref_mother_tongues)})
+    elif viewer.mother_tongue and other.mother_tongue:
+        checks.append(_lower(viewer.mother_tongue) == _lower(other.mother_tongue))
     if (other.pref_age_min or other.pref_age_max) and viewer_age is not None:
         checks.append((other.pref_age_min or 0) <= viewer_age <= (other.pref_age_max or 200))
     if _csv(other.pref_communities):
@@ -293,6 +306,7 @@ def _cards(db: Session, viewer: CustomerProfile, user_id: int, profiles: list[Cu
                 "height_cm": p.height_cm,
                 "profession": p.profession,
                 "city": p.city,
+                "state": p.state,
                 "country": p.country,
                 "nri": is_nri(p.country),
                 "job_sector": p.job_sector,
@@ -374,8 +388,22 @@ def _filtered(db: Session, viewer: CustomerProfile, user_id: int, f: dict):
     if f.get("locations"):
         tokens = [t.strip() for loc in f["locations"] for t in loc.replace("/", ",").split(",") if t.strip()]
         query = query.where(
-            or_(*[or_(CustomerProfile.city.ilike(f"%{t}%"), CustomerProfile.country.ilike(f"%{t}%")) for t in tokens])
+            or_(
+                *[
+                    or_(
+                        CustomerProfile.city.ilike(f"%{t}%"),
+                        CustomerProfile.state.ilike(f"%{t}%"),
+                        CustomerProfile.country.ilike(f"%{t}%"),
+                    )
+                    for t in tokens
+                ]
+            )
         )
+    if f.get("religions"):
+        query = query.where(CustomerProfile.religion.in_(f["religions"]))
+    if f.get("mother_tongues"):
+        tongues = [_lower(t) for t in f["mother_tongues"]]
+        query = query.where(func.lower(func.trim(CustomerProfile.mother_tongue)).in_(tongues))
     if f.get("education"):
         query = query.where(CustomerProfile.education_field.in_(f["education"]))
     if f.get("marital_status"):

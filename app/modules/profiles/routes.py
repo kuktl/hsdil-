@@ -17,6 +17,7 @@ from app.modules.profiles.schemas import (
     ProfileList,
     ProfileResponse,
     ProfileStatus,
+    Religion,
     StatusIn,
 )
 from app.utils import Page, pagination
@@ -177,7 +178,7 @@ def search(
     status: ProfileStatus | None = Query(None),
     q: str | None = Query(None, max_length=100, description="Name, surname, profile code, phone or caste"),
     gender: Literal["MALE", "FEMALE"] | None = Query(None),
-    religion: Literal["HINDU", "CHRISTIAN", "OTHERS"] | None = Query(None),
+    religion: Religion | None = Query(None),
     source: Literal["APP", "ADMIN", "IMPORT"] | None = Query(None),
     page: Page = Depends(pagination),
     _: CurrentUser = Depends(admin_only),

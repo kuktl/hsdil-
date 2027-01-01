@@ -32,7 +32,9 @@ Short, Text100, Text150 = _text(50), _text(100), _text(150)
 Text300, Text500, Text1000 = _text(300), _text(500), _text(1000)
 Gender = Literal["MALE", "FEMALE"]
 MaritalStatus = Literal["NEVER_MARRIED", "DIVORCED", "WIDOWED", "AWAITING_DIVORCE"]
-Religion = Literal["HINDU", "CHRISTIAN", "OTHERS"]
+Religion = Literal[
+    "HINDU", "MUSLIM", "CHRISTIAN", "SIKH", "JAIN", "BUDDHIST", "PARSI", "JEWISH", "NO_RELIGION", "OTHERS"
+]  # fmt: skip
 ProfileStatus = Literal["DRAFT", "APPROVED", "REJECTED", "HIDDEN"]
 ProfileFor = Literal["SELF", "SON", "DAUGHTER", "BROTHER", "SISTER", "RELATIVE"]
 Diet = Literal["VEGETARIAN", "EGGETARIAN", "NON_VEGETARIAN"]
@@ -62,6 +64,7 @@ class ProfileFields(CamelModel):
     sub_caste: Text100 | None = None
     gothram: Text100 | None = None
     city: Text100 | None = None
+    state: Text100 | None = Field(None, description="State or province")
     country: Text100 | None = Field(None, description="Country they live in; anything but India shows as NRI")
     employed_at: Text150 | None = None
     qualification: Text150 | None = None
@@ -95,8 +98,10 @@ class ProfileFields(CamelModel):
     pref_age_max: int | None = Field(None, ge=18, le=80)
     pref_height_min_cm: int | None = Field(None, ge=120, le=230)
     pref_height_max_cm: int | None = Field(None, ge=120, le=230)
-    pref_communities: Text300 | None = Field(None, description="Comma separated, e.g. Reddy, Velama")
-    pref_locations: Text300 | None = Field(None, description="Comma separated, e.g. Hyderabad, USA / NRI")
+    pref_communities: Text300 | None = Field(None, description="Comma separated, e.g. Agarwal, Nair")
+    pref_locations: Text300 | None = Field(None, description="Cities, states or countries, e.g. Kerala, USA")
+    pref_religions: _text(200) | None = Field(None, description="Comma separated religions, e.g. HINDU, JAIN")
+    pref_mother_tongues: Text300 | None = Field(None, description="Comma separated, e.g. Hindi, Marathi")
     pref_education: _text(200) | None = Field(None, description="Comma separated education fields")
     pref_marital_status: Text100 | None = Field(None, description="Comma separated marital statuses")
 
@@ -108,7 +113,7 @@ class ProfileFields(CamelModel):
                 "gender": "FEMALE",
                 "dateOfBirth": "1998-03-14",
                 "timeOfBirth": "06:45",
-                "birthplace": "Vijayawada",
+                "birthplace": "Pune",
                 "heightCm": 160,
                 "nakshatram": "Rohini",
                 "rasi": "Vrishabha",
@@ -117,22 +122,22 @@ class ProfileFields(CamelModel):
                 "fairness": "Fair",
                 "maritalStatus": "NEVER_MARRIED",
                 "religion": "HINDU",
-                "caste": "Kamma",
+                "caste": "Maratha",
                 "employedAt": "Infosys",
                 "qualification": "B.Tech",
                 "annualIncome": "6-8 LPA",
                 "profession": "Software Engineer",
-                "currentAddress": "Madhapur, Hyderabad",
+                "currentAddress": "Baner, Pune",
                 "fatherName": "Ramesh Ginna",
                 "fatherOccupation": "Business",
                 "motherName": "Lakshmi Ginna",
                 "motherOccupation": "Homemaker",
                 "siblingsCount": 1,
                 "siblingsDetails": "Brother Sai, married",
-                "nativePlace": "Guntur",
-                "familyAddress": "Brodipet, Guntur",
+                "nativePlace": "Nashik",
+                "familyAddress": "College Road, Nashik",
                 "contactPhone": "9876543210",
-                "preference1": "Educated, settled in Hyderabad",
+                "preference1": "Educated, settled in Pune or abroad",
                 "preference2": "Same community preferred",
             }
         }
